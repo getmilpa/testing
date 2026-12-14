@@ -1,0 +1,430 @@
+<?php
+
+/**
+ * This file is part of milpa/testing — isolated contract-testing fixtures for Milpa apps.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/testing
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\Testing;
+
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\InvocationContext;
+use Milpa\Command\Operation;
+use Milpa\Console\OperationRunner;
+use Milpa\Container\DIContainer;
+use Milpa\Interfaces\Clock;
+use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\Runtime\Http\MiddlewarePipeline;
+use Milpa\Runtime\Http\RequestHandler;
+use Milpa\Runtime\Kernel;
+use Milpa\Support\FixedClock;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Server\MiddlewareInterface;
+use Throwable;
+
+/**
+ * Isolated per-test harness over the real Milpa {@see Kernel}, {@see OperationRunner},
+ * PSR-15 {@see RequestHandler}, and {@see TestEventRecorder}.
+ *
+ * Every {@see self::boot()} constructs a fresh {@see DIContainer} and dispatcher so no state leaks
+ * between tests. Request scoping helpers (`withBearer()`, `withHeader()`, `withAttribute()`) return
+ * a cloned instance without mutating the base harness.
+ */
+final class TestApp
+{
+    private readonly Psr17Factory $psr17;
+    private readonly OperationRunner $runner;
+
+    /** @var array<string, Operation> */
+    private readonly array $operations;
+
+    /** @var array<string, string> */
+    private array $defaultHeaders = [];
+
+    /** @var array<string, mixed> */
+    private array $defaultAttributes = [];
+
+    /**
+     * @param list<MiddlewareInterface> $middleware
+     */
+    private function __construct(
+        private readonly Kernel $kernel,
+        private readonly DIContainer $container,
+        private readonly TestEventRecorder $events,
+        private readonly Clock $clock,
+        private readonly array $middleware,
+    ) {
+        $this->psr17 = new Psr17Factory();
+        $this->runner = new OperationRunner($kernel->container(), $events);
+
+        $byName = [];
+        foreach ($kernel->commands() as $operation) {
+            $byName[$operation->name] = $operation;
+        }
+        $this->operations = $byName;
+    }
+
+    /**
+     * Boots a fresh, isolated Milpa {@see Kernel} wired with `$plugins`, `$config`, pre-registered
+     * `$services`, optional global PSR-15 `$middleware`, and a deterministic {@see Clock}.
+     *
+     * @param list<class-string>        $plugins    plugin classes to boot in dependency order
+     * @param array<string, mixed>      $config     app config bag exposed via `Milpa\Runtime\Config`
+     * @param array<string, object>     $services   services pre-registered in the container before `Kernel::boot()`
+     * @param list<MiddlewareInterface> $middleware optional outer PSR-15 middlewares wrapping `RequestHandler`
+     * @param string|null               $root       explicit host root path (defaults to sys_get_temp_dir())
+     * @param Clock|null                $clock      deterministic clock registered under `Milpa\Interfaces\Clock`
+     */
+    public static function boot(
+        array $plugins = [],
+        array $config = [],
+        array $services = [],
+        array $middleware = [],
+        ?string $root = null,
+        ?Clock $clock = null,
+    ): self {
+        $container = new DIContainer();
+        $effectiveClock = $clock ?? new FixedClock('2026-01-01T00:00:00+00:00');
+        $container->registerService(Clock::class, $effectiveClock);
+
+        foreach ($services as $id => $service) {
+            $container->registerService($id, $service);
+        }
+
+        $recorder = new TestEventRecorder();
+        $kernel = Kernel::boot([
+            'root' => $root ?? sys_get_temp_dir(),
+            'plugins' => $plugins,
+            'config' => $config,
+            'container' => $container,
+            'dispatcher' => $recorder,
+        ]);
+
+        return new self($kernel, $container, $recorder, $effectiveClock, $middleware);
+    }
+
+    /**
+     * Registers or explicitly replaces a service inside this test harness's container after boot.
+     */
+    public function withService(string $id, object $service): self
+    {
+        $this->container->replaceService($id, $service);
+
+        return $this;
+    }
+
+    /**
+     * Returns a scoped clone that attaches `$name: $value` to every subsequent HTTP request.
+     */
+    public function withHeader(string $name, string $value): self
+    {
+        $clone = clone $this;
+        $clone->defaultHeaders[$name] = $value;
+
+        return $clone;
+    }
+
+    /**
+     * Returns a scoped clone that sends `Authorization: Bearer <token>` on every HTTP request.
+     */
+    public function withBearer(string $token): self
+    {
+        return $this->withHeader('Authorization', 'Bearer ' . $token);
+    }
+
+    /**
+     * Returns a scoped clone that attaches PSR-7 request attribute `$name` on every HTTP request.
+     */
+    public function withAttribute(string $name, mixed $value): self
+    {
+        $clone = clone $this;
+        $clone->defaultAttributes[$name] = $value;
+
+        return $clone;
+    }
+
+    /**
+     * Dispatches an HTTP request through the real PSR-15 {@see RequestHandler} (wrapped by any configured middleware).
+     *
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function request(
+        string $method,
+        string $uri,
+        array $headers = [],
+        ?string $body = null,
+        array $attributes = [],
+    ): TestResponse {
+        $request = $this->psr17->createServerRequest(strtoupper($method), $uri);
+
+        $query = parse_url($uri, \PHP_URL_QUERY);
+        if (\is_string($query) && $query !== '') {
+            $parsedQuery = [];
+            parse_str($query, $parsedQuery);
+            $request = $request->withQueryParams($parsedQuery);
+        }
+
+        foreach (array_merge($this->defaultHeaders, $headers) as $name => $value) {
+            $request = $request->withHeader($name, $value);
+        }
+
+        if ($body !== null) {
+            $request = $request->withBody($this->psr17->createStream($body));
+        }
+
+        foreach (array_merge($this->defaultAttributes, $attributes) as $name => $value) {
+            $request = $request->withAttribute($name, $value);
+        }
+
+        $tip = new RequestHandler($this->kernel, $this->psr17);
+        $handler = $this->middleware === []
+            ? $tip
+            : new MiddlewarePipeline($this->middleware, $tip);
+
+        return new TestResponse($handler->handle($request));
+    }
+
+    /**
+     * Sends an HTTP GET request.
+     *
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function get(string $uri, array $headers = [], array $attributes = []): TestResponse
+    {
+        return $this->request('GET', $uri, $headers, null, $attributes);
+    }
+
+    /**
+     * Sends an HTTP POST request with a JSON-encoded body.
+     *
+     * @param array<string, mixed>  $json
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function post(string $uri, array $json = [], array $headers = [], array $attributes = []): TestResponse
+    {
+        return $this->jsonRequest('POST', $uri, $json, $headers, $attributes);
+    }
+
+    /**
+     * Sends an HTTP PUT request with a JSON-encoded body.
+     *
+     * @param array<string, mixed>  $json
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function put(string $uri, array $json = [], array $headers = [], array $attributes = []): TestResponse
+    {
+        return $this->jsonRequest('PUT', $uri, $json, $headers, $attributes);
+    }
+
+    /**
+     * Sends an HTTP PATCH request with a JSON-encoded body.
+     *
+     * @param array<string, mixed>  $json
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function patch(string $uri, array $json = [], array $headers = [], array $attributes = []): TestResponse
+    {
+        return $this->jsonRequest('PATCH', $uri, $json, $headers, $attributes);
+    }
+
+    /**
+     * Sends an HTTP DELETE request.
+     *
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function delete(string $uri, array $headers = [], array $attributes = []): TestResponse
+    {
+        return $this->request('DELETE', $uri, $headers, null, $attributes);
+    }
+
+    /**
+     * Executes a declared {@see Operation} by name through the real {@see OperationRunner}.
+     *
+     * @param array<string, mixed> $input
+     */
+    public function runOperation(
+        string $name,
+        array $input = [],
+        string $surface = 'cli',
+        ?InvocationContext $context = null,
+    ): OperationOutcome {
+        $operation = $this->operation($name);
+        $started = hrtime(true);
+
+        try {
+            $result = $this->runner->run($operation, $input, $surface, $context);
+            $elapsedMs = (hrtime(true) - $started) / 1_000_000.0;
+
+            return new OperationOutcome($operation, $result, null, $elapsedMs);
+        } catch (Throwable $e) {
+            $elapsedMs = (hrtime(true) - $started) / 1_000_000.0;
+
+            return new OperationOutcome($operation, null, $e, $elapsedMs);
+        }
+    }
+
+    /**
+     * Whether a booted plugin declared an operation named `$name`.
+     */
+    public function hasOperation(string $name): bool
+    {
+        return \array_key_exists($name, $this->operations);
+    }
+
+    /**
+     * Returns all declared operation names sorted alphabetically.
+     *
+     * @return list<string>
+     */
+    public function operationNames(): array
+    {
+        $names = array_keys($this->operations);
+        sort($names);
+
+        return $names;
+    }
+
+    /**
+     * Returns the declared {@see Operation} for `$name`, failing the assertion if absent.
+     */
+    public function operation(string $name): Operation
+    {
+        if (!\array_key_exists($name, $this->operations)) {
+            AssertsContracts::fail(\sprintf(
+                'Operation "%s" is not declared. Declared operations: [%s].',
+                $name,
+                implode(', ', $this->operationNames()),
+            ));
+        }
+
+        return $this->operations[$name];
+    }
+
+    /**
+     * Asserts that operation `$name` is declared by a booted plugin.
+     */
+    public function assertHasOperation(string $name): self
+    {
+        AssertsContracts::isTrue(
+            $this->hasOperation($name),
+            \sprintf('Expected operation "%s" to be declared. Declared: [%s].', $name, implode(', ', $this->operationNames())),
+        );
+
+        return $this;
+    }
+
+    /**
+     * Asserts that operation `$name` is declared read-only (`mutating === false` and `Mutation::None` when profiled).
+     */
+    public function assertOperationReads(string $name): self
+    {
+        $op = $this->operation($name);
+        AssertsContracts::isFalse(
+            $op->mutating,
+            \sprintf('Expected operation "%s" to be read-only (mutating=false).', $name),
+        );
+        if ($op->effects !== null) {
+            AssertsContracts::same(
+                Mutation::None,
+                $op->effects->mutation,
+                \sprintf('Expected operation "%s" effect mutation to be Mutation::None.', $name),
+            );
+        }
+
+        return $this;
+    }
+
+    /**
+     * Asserts that operation `$name` declares mutation (`mutating === true`).
+     */
+    public function assertOperationMutates(string $name): self
+    {
+        $op = $this->operation($name);
+        AssertsContracts::isTrue(
+            $op->mutating,
+            \sprintf('Expected operation "%s" to declare mutation (mutating=true).', $name),
+        );
+
+        return $this;
+    }
+
+    /**
+     * Asserts that operation `$name` declares the exact required `$expectedScopes`.
+     *
+     * @param list<string> $expectedScopes
+     */
+    public function assertOperationRequiresScopes(string $name, array $expectedScopes): self
+    {
+        $op = $this->operation($name);
+        AssertsContracts::same(
+            $expectedScopes,
+            $op->scopes,
+            \sprintf('Scope mismatch on operation "%s".', $name),
+        );
+
+        return $this;
+    }
+
+    /**
+     * Underlying booted {@see Kernel}.
+     */
+    public function kernel(): Kernel
+    {
+        return $this->kernel;
+    }
+
+    /**
+     * Isolated DI container of this harness.
+     */
+    public function container(): DIContainerInterface
+    {
+        return $this->kernel->container();
+    }
+
+    /**
+     * Decorating event recorder capturing every event dispatched during boot and tests.
+     */
+    public function events(): TestEventRecorder
+    {
+        return $this->events;
+    }
+
+    /**
+     * Deterministic {@see Clock} registered in this harness.
+     */
+    public function clock(): Clock
+    {
+        return $this->clock;
+    }
+
+    /**
+     * @param array<string, mixed>  $json
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    private function jsonRequest(
+        string $method,
+        string $uri,
+        array $json,
+        array $headers,
+        array $attributes,
+    ): TestResponse {
+        $mergedHeaders = array_merge(['Content-Type' => 'application/json'], $headers);
+        $encoded = json_encode($json, \JSON_THROW_ON_ERROR);
+
+        return $this->request($method, $uri, $mergedHeaders, $encoded, $attributes);
+    }
+}
