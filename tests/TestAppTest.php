@@ -201,4 +201,19 @@ final class TestAppTest extends TestCase
         $standalone->assertDispatched('custom.ping', 1);
         self::assertTrue($standalone->forEvent('custom.ping')[0]->async);
     }
+
+    public function testAssertRefusedMatchesErrorCodeAndNestedErrorCodeShapes(): void
+    {
+        $op = new \Milpa\Command\Operation(
+            name: 'demo:refuse',
+            description: 'Refuse',
+            handler: static fn (array $in): array => $in,
+            effects: \Milpa\Command\Effect\EffectProfile::readOnly(),
+        );
+
+        (new \Milpa\Testing\OperationOutcome($op, ['ok' => false, 'errorCode' => 'dup_key'], null, 0.1))
+            ->assertRefused('dup_key');
+        (new \Milpa\Testing\OperationOutcome($op, ['ok' => false, 'error' => ['code' => 'bad_state']], null, 0.1))
+            ->assertRefused('bad_state');
+    }
 }
