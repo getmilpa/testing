@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/getmilpa/testing/compare/v0.1.0...v0.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **testing:** accept errorCode and nested error.code in assertRefused ([#2](https://github.com/getmilpa/testing/issues/2)) ([2878412](https://github.com/getmilpa/testing/commit/2878412da313c8fea43b3e922c179849f7742383))
+
 ## 0.1.0 (2026-12-14)
 
 
