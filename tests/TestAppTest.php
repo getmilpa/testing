@@ -216,4 +216,21 @@ final class TestAppTest extends TestCase
         (new \Milpa\Testing\OperationOutcome($op, ['ok' => false, 'error' => ['code' => 'bad_state']], null, 0.1))
             ->assertRefused('bad_state');
     }
+
+    public function testCapabilityBriefingDocumentsRunOperationAndAsArray(): void
+    {
+        $manifest = json_decode((string) file_get_contents(\dirname(__DIR__) . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($manifest);
+        $extra = $manifest['extra'] ?? null;
+        self::assertIsArray($extra);
+        $milpa = $extra['milpa'] ?? null;
+        self::assertIsArray($milpa);
+        $capability = $milpa['capability'] ?? null;
+        self::assertIsArray($capability);
+        $briefing = $capability['briefing'] ?? null;
+        self::assertIsString($briefing);
+        self::assertStringContainsString('runOperation(', $briefing);
+        self::assertStringContainsString('->asArray()', $briefing);
+        self::assertStringContainsString('->json()', $briefing);
+    }
 }
