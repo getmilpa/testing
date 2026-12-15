@@ -109,9 +109,11 @@ final readonly class OperationOutcome
         );
 
         if ($expectedCode !== null) {
+            $nestedError = \is_array($payload['error'] ?? null) ? ($payload['error']['code'] ?? null) : null;
+            $actualCode = $payload['code'] ?? $payload['errorCode'] ?? $nestedError;
             AssertsContracts::same(
                 $expectedCode,
-                $payload['code'] ?? null,
+                $actualCode,
                 \sprintf('Expected refusal code "%s" from operation "%s".', $expectedCode, $this->operation->name),
             );
         }
