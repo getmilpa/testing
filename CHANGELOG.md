@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/getmilpa/testing/compare/v0.1.1...v0.1.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **testing:** guard runOperation and asArray guidance in capability briefing ([#5](https://github.com/getmilpa/testing/issues/5)) ([8ae72c2](https://github.com/getmilpa/testing/commit/8ae72c29f6c4bbf6a91a86f45fca0f4f85ac9321))
+
 ## [0.1.1](https://github.com/getmilpa/testing/compare/v0.1.0...v0.1.1) (2026-12-15)
 
 
