@@ -165,5 +165,41 @@ final class LaravelParityAssertionsTest extends TestCase
         } catch (AssertionFailedError $e) {
             self::assertStringContainsString('Expected JSON list at "meta"', $e->getMessage());
         }
+
+        try {
+            $response->assertJsonCount(1, 'missing.path');
+            self::fail('Expected missing dotPath to fail assertJsonCount.');
+        } catch (AssertionFailedError $e) {
+            self::assertStringContainsString('missing.path', $e->getMessage());
+        }
+
+        try {
+            $response->assertJsonCount(1, 'ok');
+            self::fail('Expected non-array dotPath to fail assertJsonCount.');
+        } catch (AssertionFailedError $e) {
+            self::assertStringContainsString('to be an array', $e->getMessage());
+        }
+
+        try {
+            $response->assertJsonStructure(['ok' => ['nested']]);
+            self::fail('Expected scalar nested object check to fail.');
+        } catch (AssertionFailedError $e) {
+            self::assertStringContainsString('to be an object/array', $e->getMessage());
+        }
+
+        $scalarList = new TestResponse(new Response(200, ['Content-Type' => 'application/json'], '{"tags":["a","b"]}'));
+        try {
+            $scalarList->assertJsonStructure(['tags' => ['*' => ['id']]]);
+            self::fail('Expected scalar list item under wildcard to fail.');
+        } catch (AssertionFailedError $e) {
+            self::assertStringContainsString('Expected object/array at "tags.0"', $e->getMessage());
+        }
+
+        try {
+            $scalarList->assertJsonValidationErrors(['tags']);
+            self::fail('Expected response without errors array to fail.');
+        } catch (AssertionFailedError $e) {
+            self::assertStringContainsString('contain an "errors" array', $e->getMessage());
+        }
     }
 }
