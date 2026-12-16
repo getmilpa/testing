@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/getmilpa/testing/compare/v0.1.3...v0.2.0) (2026-12-16)
+
+
+### Features
+
+* actingAs/actingAsScopes and Laravel-parity TestResponse assertions ([#9](https://github.com/getmilpa/testing/issues/9)) ([bba90bb](https://github.com/getmilpa/testing/commit/bba90bb0ab3d2adc050a5e6e6c0c763d61288bc5))
+
 ## [0.1.3](https://github.com/getmilpa/testing/compare/v0.1.2...v0.1.3) (2026-12-16)
 
 
