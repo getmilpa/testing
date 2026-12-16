@@ -33,12 +33,19 @@ final readonly class TestActor
     ) {
     }
 
+    /**
+     * Whether this test actor holds `$scope` (or the explicit `*` wildcard).
+     */
     public function hasScope(string $scope): bool
     {
         return \in_array('*', $this->scopes, true) || \in_array($scope, $this->scopes, true);
     }
 
-    /** @param list<string> $scopes */
+    /**
+     * Whether this test actor holds at least one scope in `$scopes`.
+     *
+     * @param list<string> $scopes
+     */
     public function hasAnyScope(array $scopes): bool
     {
         foreach ($scopes as $scope) {
@@ -50,6 +57,9 @@ final readonly class TestActor
         return false;
     }
 
+    /**
+     * Whether this test actor holds role `$role`.
+     */
     public function hasRole(string $role): bool
     {
         return \in_array($role, $this->roles, true);

@@ -25,11 +25,17 @@ final readonly class TestAuthContext
     ) {
     }
 
+    /**
+     * Whether this test auth context represents an authenticated request (always true).
+     */
     public function isAuthenticated(): bool
     {
         return true;
     }
 
+    /**
+     * Whether the wrapped actor holds `$scope` (or the explicit `*` wildcard).
+     */
     public function hasScope(string $scope): bool
     {
         if ($this->actor instanceof TestActor) {
@@ -41,7 +47,11 @@ final readonly class TestAuthContext
         return \in_array('*', $scopes, true) || \in_array($scope, $scopes, true);
     }
 
-    /** @param list<string> $scopes */
+    /**
+     * Whether the wrapped actor holds at least one scope in `$scopes`.
+     *
+     * @param list<string> $scopes
+     */
     public function hasAnyScope(array $scopes): bool
     {
         foreach ($scopes as $scope) {
