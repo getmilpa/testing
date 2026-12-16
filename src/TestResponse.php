@@ -172,6 +172,30 @@ final readonly class TestResponse
     }
 
     /**
+     * Asserts HTTP 409 Conflict (domain refusal / `ok: false` operation verdict).
+     */
+    public function assertConflict(): self
+    {
+        return $this->assertStatus(409);
+    }
+
+    /**
+     * Asserts HTTP 422 Unprocessable Entity (schema validation / coercion failure).
+     */
+    public function assertUnprocessable(): self
+    {
+        return $this->assertStatus(422);
+    }
+
+    /**
+     * Asserts HTTP 429 Too Many Requests (rate limit exceeded).
+     */
+    public function assertTooManyRequests(): self
+    {
+        return $this->assertStatus(429);
+    }
+
+    /**
      * Asserts that header `$name` is present and matches `$expected` when supplied.
      */
     public function assertHeader(string $name, ?string $expected = null): self
@@ -253,6 +277,107 @@ final readonly class TestResponse
     }
 
     /**
+     * Asserts that the JSON response carries validation errors mentioning every field in `$fields`.
+     *
+     * Supports both Milpa's `{"errors": ["missing required field 'email'", ...]}` list shape and
+     * associative `{"errors": {"email": [...]}}` field maps.
+     *
+     * @param list<string> $fields
+     */
+    public function assertJsonValidationErrors(array $fields): self
+    {
+        $actual = $this->json();
+        AssertsContracts::isTrue(
+            \array_key_exists('errors', $actual) && \is_array($actual['errors']),
+            \sprintf('Expected JSON response to contain an "errors" array. Body: %s', $this->body()),
+        );
+
+        /** @var array<int|string, mixed> $errors */
+        $errors = $actual['errors'];
+
+        foreach ($fields as $field) {
+            if (\array_key_exists($field, $errors)) {
+                AssertsContracts::isTrue(true);
+
+                continue;
+            }
+
+            $matched = false;
+            foreach ($errors as $entry) {
+                if (\is_string($entry) && (
+                    str_contains($entry, "'{$field}'")
+                    || str_contains($entry, "\"{$field}\"")
+                    || str_starts_with($entry, $field . ':')
+                    || preg_match('/\b' . preg_quote($field, '/') . '\b/', $entry) === 1
+                )) {
+                    $matched = true;
+
+                    break;
+                }
+            }
+
+            AssertsContracts::isTrue(
+                $matched,
+                \sprintf('Expected validation error for field "%s" in errors: %s', $field, $this->body()),
+            );
+        }
+
+        return $this;
+    }
+
+    /**
+     * Asserts that the JSON array at `$dotPath` (or the root JSON array when `$dotPath` is null) has `$expected` items.
+     */
+    public function assertJsonCount(int $expected, ?string $dotPath = null): self
+    {
+        $actual = $this->json();
+        if ($dotPath === null) {
+            $target = $actual;
+        } else {
+            [$found, $target] = AssertsContracts::resolvePath($actual, $dotPath);
+            AssertsContracts::isTrue(
+                $found,
+                \sprintf('Expected JSON path "%s" to exist in response: %s', $dotPath, $this->body()),
+            );
+        }
+
+        AssertsContracts::isTrue(
+            \is_array($target),
+            \sprintf('Expected JSON %s to be an array, got %s.', $dotPath === null ? 'root' : '"' . $dotPath . '"', get_debug_type($target)),
+        );
+        /** @var array<mixed, mixed> $target */
+        AssertsContracts::same(
+            $expected,
+            \count($target),
+            \sprintf(
+                'Expected JSON %s to have %d item(s), got %d.',
+                $dotPath === null ? 'root' : '"' . $dotPath . '"',
+                $expected,
+                \count($target),
+            ),
+        );
+
+        return $this;
+    }
+
+    /**
+     * Asserts that the decoded JSON response matches `$structure` recursively.
+     *
+     * Supports scalar key names (`['id', 'name']`), nested objects (`['user' => ['id', 'email']]`),
+     * and list wildcards (`['items' => ['*' => ['id', 'title']]]`).
+     *
+     * @param array<int|string, mixed>      $structure
+     * @param array<int|string, mixed>|null $data
+     */
+    public function assertJsonStructure(array $structure, ?array $data = null): self
+    {
+        $target = $data ?? $this->json();
+        $this->checkStructure($structure, $target, '');
+
+        return $this;
+    }
+
+    /**
      * Asserts that the raw response body contains `$needle`.
      */
     public function assertBodyContains(string $needle): self
@@ -260,5 +385,56 @@ final readonly class TestResponse
         AssertsContracts::stringContains($needle, $this->body());
 
         return $this;
+    }
+
+    /**
+     * @param array<int|string, mixed> $structure
+     * @param array<int|string, mixed> $data
+     */
+    private function checkStructure(array $structure, array $data, string $prefix): void
+    {
+        foreach ($structure as $key => $value) {
+            if ($key === '*' && \is_array($value)) {
+                AssertsContracts::isTrue(
+                    array_is_list($data),
+                    \sprintf('Expected JSON list at "%s" for wildcard structure check.', $prefix === '' ? '$' : $prefix),
+                );
+                foreach ($data as $index => $item) {
+                    $itemPath = ($prefix === '' ? '$' : $prefix) . '.' . $index;
+                    AssertsContracts::isTrue(
+                        \is_array($item),
+                        \sprintf('Expected object/array at "%s", got %s.', $itemPath, get_debug_type($item)),
+                    );
+                    /** @var array<int|string, mixed> $item */
+                    $this->checkStructure($value, $item, $itemPath);
+                }
+
+                continue;
+            }
+
+            if (\is_string($key) && \is_array($value)) {
+                $path = $prefix === '' ? $key : $prefix . '.' . $key;
+                AssertsContracts::isTrue(
+                    \array_key_exists($key, $data),
+                    \sprintf('Expected JSON key "%s" in response: %s', $path, $this->body()),
+                );
+                AssertsContracts::isTrue(
+                    \is_array($data[$key]),
+                    \sprintf('Expected JSON key "%s" to be an object/array, got %s.', $path, get_debug_type($data[$key])),
+                );
+                /** @var array<int|string, mixed> $nested */
+                $nested = $data[$key];
+                $this->checkStructure($value, $nested, $path);
+
+                continue;
+            }
+
+            $field = (string) $value;
+            $path = $prefix === '' ? $field : $prefix . '.' . $field;
+            AssertsContracts::isTrue(
+                \array_key_exists($field, $data),
+                \sprintf('Expected JSON key "%s" in response: %s', $path, $this->body()),
+            );
+        }
     }
 }

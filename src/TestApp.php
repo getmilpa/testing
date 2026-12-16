@@ -151,6 +151,62 @@ final class TestApp
     }
 
     /**
+     * Returns a scoped clone authenticated as `$actorOrContext` via the `milpa.auth` request attribute.
+     *
+     * Accepts a `Milpa\Auth\AuthContext`, a `Milpa\Auth\Actor`, or any duck-typed actor object
+     * carrying an `id` property so apps can test authenticated routes with or without `milpa/auth`.
+     */
+    public function actingAs(object $actorOrContext): self
+    {
+        if (property_exists($actorOrContext, 'actor') && method_exists($actorOrContext, 'isAuthenticated')) {
+            return $this->withAttribute('milpa.auth', $actorOrContext);
+        }
+
+        $authContextClass = 'Milpa\\Auth\\AuthContext';
+        $actorClass = 'Milpa\\Auth\\Actor';
+        if (class_exists($authContextClass) && class_exists($actorClass) && $actorOrContext instanceof $actorClass) {
+            /** @var callable(object): object $factory */
+            $factory = [$authContextClass, 'authenticated'];
+
+            return $this->withAttribute('milpa.auth', $factory($actorOrContext));
+        }
+
+        return $this->withAttribute('milpa.auth', new TestAuthContext($actorOrContext));
+    }
+
+    /**
+     * Returns a scoped clone authenticated as user `$id` holding `$scopes`, `$roles`, and `$claims`.
+     *
+     * Uses real `Milpa\Auth\AuthContext` + `Milpa\Auth\Actor` when `milpa/auth` is installed, and
+     * falls back to {@see TestAuthContext} + {@see TestActor} otherwise.
+     *
+     * @param list<string>         $scopes
+     * @param list<string>         $roles
+     * @param array<string, mixed> $claims
+     */
+    public function actingAsScopes(
+        string $id,
+        array $scopes,
+        array $roles = [],
+        array $claims = [],
+    ): self {
+        $authContextClass = 'Milpa\\Auth\\AuthContext';
+        $actorClass = 'Milpa\\Auth\\Actor';
+        $actorTypeClass = 'Milpa\\Auth\\ActorType';
+
+        if (class_exists($authContextClass) && class_exists($actorClass) && enum_exists($actorTypeClass)) {
+            $userCase = \constant($actorTypeClass . '::User');
+            $actor = new $actorClass($id, $userCase, $scopes, $claims, $roles);
+            /** @var callable(object): object $factory */
+            $factory = [$authContextClass, 'authenticated'];
+
+            return $this->withAttribute('milpa.auth', $factory($actor));
+        }
+
+        return $this->withAttribute('milpa.auth', new TestAuthContext(new TestActor($id, $scopes, $roles, $claims)));
+    }
+
+    /**
      * Dispatches an HTTP request through the real PSR-15 {@see RequestHandler} (wrapped by any configured middleware).
      *
      * @param array<string, string> $headers
