@@ -57,6 +57,7 @@
         "milpa": {
             "capability": {
                 "id": "testing",
+                "dev": true,
                 "title": "Isolated PHPUnit contract fixtures over real Kernel, OperationRunner, and PSR-15 RequestHandler",
                 "unlocks": [
                     "Milpa\\Testing\\TestApp",
