@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/getmilpa/testing/compare/v0.1.2...v0.1.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **manifest:** upgrade capability briefing, contracts, and metadata ([#7](https://github.com/getmilpa/testing/issues/7)) ([f10661c](https://github.com/getmilpa/testing/commit/f10661cc76d547a4d54256dfc1df28597d4177d0))
+
 ## [0.1.2](https://github.com/getmilpa/testing/compare/v0.1.1...v0.1.2) (2026-12-15)
 
 
