@@ -26,6 +26,7 @@ use Milpa\Runtime\Http\RequestHandler;
 use Milpa\Runtime\Kernel;
 use Milpa\Support\FixedClock;
 use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Throwable;
 
@@ -34,7 +35,7 @@ use Throwable;
  * PSR-15 {@see RequestHandler}, and {@see TestEventRecorder}.
  *
  * Every {@see self::boot()} constructs a fresh {@see DIContainer} and dispatcher so no state leaks
- * between tests. Request scoping helpers (`withBearer()`, `withHeader()`, `withAttribute()`) return
+ * between tests. Request scoping helpers (`withBearer()`, `withHeader()`, `withCookie()`, `withAttribute()`) return
  * a cloned instance without mutating the base harness.
  */
 final class TestApp
@@ -47,6 +48,9 @@ final class TestApp
 
     /** @var array<string, string> */
     private array $defaultHeaders = [];
+
+    /** @var array<string, string> */
+    private array $defaultCookies = [];
 
     /** @var array<string, mixed> */
     private array $defaultAttributes = [];
@@ -75,12 +79,13 @@ final class TestApp
      * Boots a fresh, isolated Milpa {@see Kernel} wired with `$plugins`, `$config`, pre-registered
      * `$services`, optional global PSR-15 `$middleware`, and a deterministic {@see Clock}.
      *
-     * @param list<class-string>        $plugins    plugin classes to boot in dependency order
-     * @param array<string, mixed>      $config     app config bag exposed via `Milpa\Runtime\Config`
-     * @param array<string, object>     $services   services pre-registered in the container before `Kernel::boot()`
-     * @param list<MiddlewareInterface> $middleware optional outer PSR-15 middlewares wrapping `RequestHandler`
-     * @param string|null               $root       explicit host root path (defaults to sys_get_temp_dir())
-     * @param Clock|null                $clock      deterministic clock registered under `Milpa\Interfaces\Clock`
+     * @param list<class-string>                 $plugins            plugin classes to boot in dependency order
+     * @param array<string, mixed>               $config             app config bag exposed via `Milpa\Runtime\Config`
+     * @param array<string, object>              $services           services pre-registered in the container before `Kernel::boot()`
+     * @param list<MiddlewareInterface>          $middleware         optional outer PSR-15 middlewares wrapping `RequestHandler`
+     * @param string|null                        $root               explicit host root path (defaults to sys_get_temp_dir())
+     * @param Clock|null                         $clock              deterministic clock registered under `Milpa\Interfaces\Clock`
+     * @param (callable(DIContainer): void)|null $configureContainer runs after clock and services registration and before kernel boot
      */
     public static function boot(
         array $plugins = [],
@@ -89,6 +94,7 @@ final class TestApp
         array $middleware = [],
         ?string $root = null,
         ?Clock $clock = null,
+        ?callable $configureContainer = null,
     ): self {
         $container = new DIContainer();
         $effectiveClock = $clock ?? new FixedClock('2026-01-01T00:00:00+00:00');
@@ -96,6 +102,10 @@ final class TestApp
 
         foreach ($services as $id => $service) {
             $container->registerService($id, $service);
+        }
+
+        if ($configureContainer !== null) {
+            $configureContainer($container);
         }
 
         $recorder = new TestEventRecorder();
@@ -127,6 +137,17 @@ final class TestApp
     {
         $clone = clone $this;
         $clone->defaultHeaders[$name] = $value;
+
+        return $clone;
+    }
+
+    /**
+     * Returns a scoped clone with a default PSR-7 cookie parameter.
+     */
+    public function withCookie(string $name, string $value): self
+    {
+        $clone = clone $this;
+        $clone->defaultCookies[$name] = $value;
 
         return $clone;
     }
@@ -245,7 +266,22 @@ final class TestApp
         ?string $body = null,
         array $attributes = [],
     ): TestResponse {
+        return $this->send($this->createRequest($method, $uri, $headers, $body, $attributes));
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    private function createRequest(
+        string $method,
+        string $uri,
+        array $headers,
+        ?string $body,
+        array $attributes,
+    ): ServerRequestInterface {
         $request = $this->psr17->createServerRequest(strtoupper($method), $uri);
+        $request = $request->withCookieParams($this->defaultCookies);
 
         $query = parse_url($uri, \PHP_URL_QUERY);
         if (\is_string($query) && $query !== '') {
@@ -266,6 +302,14 @@ final class TestApp
             $request = $request->withAttribute($name, $value);
         }
 
+        return $request;
+    }
+
+    /**
+     * Dispatches a PSR-7 server request through the same middleware and kernel as the HTTP helpers.
+     */
+    public function send(ServerRequestInterface $request): TestResponse
+    {
         $tip = new RequestHandler($this->kernel, $this->psr17);
         $handler = $this->middleware === []
             ? $tip
@@ -295,6 +339,26 @@ final class TestApp
     public function post(string $uri, array $json = [], array $headers = [], array $attributes = []): TestResponse
     {
         return $this->jsonRequest('POST', $uri, $json, $headers, $attributes);
+    }
+
+    /**
+     * Posts URL-encoded form fields as both the wire body and PSR-7 parsed body.
+     *
+     * @param array<string, mixed>  $fields
+     * @param array<string, string> $headers
+     * @param array<string, mixed>  $attributes
+     */
+    public function postForm(string $uri, array $fields, array $headers = [], array $attributes = []): TestResponse
+    {
+        $request = $this->createRequest(
+            'POST',
+            $uri,
+            array_merge(['Content-Type' => 'application/x-www-form-urlencoded'], $headers),
+            http_build_query($fields, '', '&'),
+            $attributes,
+        );
+
+        return $this->send($request->withParsedBody($fields));
     }
 
     /**
@@ -505,7 +569,7 @@ final class TestApp
         array $attributes,
     ): TestResponse {
         $mergedHeaders = array_merge(['Content-Type' => 'application/json'], $headers);
-        $encoded = json_encode($json, \JSON_THROW_ON_ERROR);
+        $encoded = $json === [] ? '{}' : json_encode($json, \JSON_THROW_ON_ERROR);
 
         return $this->request($method, $uri, $mergedHeaders, $encoded, $attributes);
     }
