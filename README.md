@@ -66,11 +66,60 @@ $app->events()
     ->assertDispatched('operation.executed');
 ```
 
+## Forms, cookies and PSR-7 requests
+
+```php
+$client = $app->withCookie('session', $sessionId);
+$client->postForm('/contacts', ['name' => 'Lee & Co', '_csrf' => $token])
+    ->assertCreated();
+
+$client->send($serverRequest)->assertOk();
+```
+
+`withCookie()` returns a scoped clone and supplies PSR-7 cookie parameters. `postForm()` sends an `application/x-www-form-urlencoded` body and exposes the original fields through `getParsedBody()`. Use `send()` for an existing PSR-7 server request, including uploaded files. The request passes through the same middleware and kernel as `get()` and `post()`. Explicit headers, cookie parameters and attributes take precedence over the client's defaults.
+
+## Empty JSON objects
+
+`post()`, `put()` and `patch()` encode an empty input array as `{}`. Nested lists keep their JSON array shape. `delete()` keeps its existing positional headers and attributes and sends no body by default. Pass `json: []` to send an empty object.
+
+```php
+$app->delete('/contacts/7', json: []);
+$app->request('POST', '/batch', ['Content-Type' => 'application/json'], '[]');
+```
+
+## Configure services before boot
+
+The optional `configureContainer` callback receives the app's own container after the clock and explicit services have been registered, before any plugins boot. For example, an app using `milpa/auth` can register its HTTP policy and plugin registry in one place.
+
+```php
+use Milpa\Auth\Http\AuthOperationHttpPolicy;
+use Milpa\Command\OperationHttpPolicy;
+use Milpa\Container\DIContainer;
+use Milpa\Plugin\Contracts\PluginRegistryInterface;
+use Milpa\Plugin\Registry\InMemoryPluginRegistry;
+use Milpa\Testing\TestApp;
+use Nyholm\Psr7\Factory\Psr17Factory;
+
+$app = TestApp::boot(
+    plugins: [OperationsHttpPlugin::class],
+    configureContainer: static function (DIContainer $container): void {
+        $factory = new Psr17Factory();
+        $container->registerService(PluginRegistryInterface::class, new InMemoryPluginRegistry());
+        $container->registerService(
+            OperationHttpPolicy::class,
+            new AuthOperationHttpPolicy($container, $factory, $factory),
+        );
+    },
+);
+```
+
+For protected operations, wire your app's credential verifier or authentication context factory as well.
+
 ## API overview
 
 | Type | Owns |
 |---|---|
-| `TestApp` | Isolated `Kernel::boot()` harness with service pre-registration (`services:`), post-boot override (`withService()`), global PSR-15 `middleware:`, immutable request scoping (`withBearer()`, `withHeader()`, `withAttribute()`), HTTP helpers (`get`, `post`, `put`, `patch`, `delete`, `request`), `runOperation()`, and operation-contract assertions (`assertHasOperation`, `assertOperationReads`, `assertOperationMutates`, `assertOperationRequiresScopes`). |
+| `TestApp` | Isolated `Kernel::boot()` harness with pre-boot configuration (`services:`, `configureContainer:`), post-boot override (`withService()`), global PSR-15 `middleware:`, immutable request scoping (`withBearer()`, `withHeader()`, `withAttribute()`, `withCookie()`), HTTP helpers (`get`, `post`, `postForm`, `put`, `patch`, `delete`, `request`, `send`), `runOperation()`, and operation-contract assertions (`assertHasOperation`, `assertOperationReads`, `assertOperationMutates`, `assertOperationRequiresScopes`). |
 | `TestResponse` | Immutable wrapper over PSR-7 `ResponseInterface` with `status()`, `body()`, `json()`, `header()`, and fluent assertions (`assertStatus`, `assertOk`, `assertCreated`, `assertNoContent`, `assertBadRequest`, `assertUnauthorized`, `assertForbidden`, `assertNotFound`, `assertMethodNotAllowed`, `assertHeader`, `assertHeaderMissing`, `assertNoCookies`, `assertJson`, `assertJsonPath`, `assertBodyContains`). |
 | `OperationOutcome` | Typed outcome of `OperationRunner::run()` (`operation`, `result`, `exception`, `durationMs`) with `assertSucceeded`, `assertOk`, `assertRefused`, `assertThrown`, and `assertResultPath`. |
 | `TestEventRecorder` | Decorating `MilpaEventDispatcherInterface` (preserving `DeclaredEvents` and `InterceptionSlot` semantics) with `all()`, `forEvent()`, `count()`, `reset()`, `assertDispatched()`, and `assertNotDispatched()`. |

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/getmilpa/testing/compare/v0.2.0...v0.2.1) (2026-12-17)
+
+### Bug Fixes
+
+* Send prepared PSR-7 requests through `TestApp::send()`. Explicit request values take precedence over scoped defaults. Use `withCookie()` and `postForm()` for session handling and parsed form input.
+* Encode an empty JSON input as `{}` for POST, PUT, PATCH and `delete(..., json: [])`. Nested lists retain their array shape. Calling `delete()` without `json` still sends no body.
+* Use `TestApp::boot(configureContainer: ...)` to wire services against the same container the kernel and plugins will receive.
+
 ## [0.2.0](https://github.com/getmilpa/testing/compare/v0.1.3...v0.2.0) (2026-12-16)
 
 

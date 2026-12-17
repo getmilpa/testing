@@ -55,17 +55,27 @@ final class LaravelParityAssertionsTest extends TestCase
         $scoped = $app->actingAsScopes('user-42', ['posts:read', 'posts:write'], roles: ['editor'], claims: ['tenant' => 't1']);
         $scoped->get('/ping')->assertOk();
         $scopedAuth = $inspector->seen[1];
-        self::assertInstanceOf(TestAuthContext::class, $scopedAuth);
-        self::assertTrue($scopedAuth->isAuthenticated());
-        self::assertInstanceOf(TestActor::class, $scopedAuth->actor);
-        self::assertSame('user-42', $scopedAuth->actor->id);
-        self::assertTrue($scopedAuth->hasScope('posts:read'));
-        self::assertTrue($scopedAuth->hasAnyScope(['admin', 'posts:write']));
-        self::assertFalse($scopedAuth->hasAnyScope(['admin', 'billing:write']));
-        self::assertTrue($scopedAuth->actor->hasAnyScope(['posts:read']));
-        self::assertFalse($scopedAuth->actor->hasAnyScope(['nope']));
-        self::assertTrue($scopedAuth->actor->hasRole('editor'));
-        self::assertFalse($scopedAuth->actor->hasRole('owner'));
+        if (class_exists(\Milpa\Auth\AuthContext::class) && class_exists(\Milpa\Auth\Actor::class) && enum_exists(\Milpa\Auth\ActorType::class)) {
+            self::assertInstanceOf(\Milpa\Auth\AuthContext::class, $scopedAuth);
+            self::assertTrue($scopedAuth->isAuthenticated());
+            self::assertInstanceOf(\Milpa\Auth\Actor::class, $scopedAuth->actor);
+            self::assertSame('user-42', $scopedAuth->actor->id);
+            self::assertSame(['posts:read', 'posts:write'], $scopedAuth->actor->scopes);
+            self::assertSame(['editor'], $scopedAuth->actor->roles);
+            self::assertSame(['tenant' => 't1'], $scopedAuth->actor->claims);
+        } else {
+            self::assertInstanceOf(TestAuthContext::class, $scopedAuth);
+            self::assertTrue($scopedAuth->isAuthenticated());
+            self::assertInstanceOf(TestActor::class, $scopedAuth->actor);
+            self::assertSame('user-42', $scopedAuth->actor->id);
+            self::assertTrue($scopedAuth->hasScope('posts:read'));
+            self::assertTrue($scopedAuth->hasAnyScope(['admin', 'posts:write']));
+            self::assertFalse($scopedAuth->hasAnyScope(['admin', 'billing:write']));
+            self::assertTrue($scopedAuth->actor->hasAnyScope(['posts:read']));
+            self::assertFalse($scopedAuth->actor->hasAnyScope(['nope']));
+            self::assertTrue($scopedAuth->actor->hasRole('editor'));
+            self::assertFalse($scopedAuth->actor->hasRole('owner'));
+        }
 
         // Base harness remains untouched after scoped clone usage.
         $app->get('/ping')->assertOk();
