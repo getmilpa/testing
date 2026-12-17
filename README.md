@@ -76,7 +76,16 @@ $client->postForm('/contacts', ['name' => 'Lee & Co', '_csrf' => $token])
 $client->send($serverRequest)->assertOk();
 ```
 
-`withCookie()` returns a scoped clone and supplies PSR-7 cookie parameters. `postForm()` sends an `application/x-www-form-urlencoded` body and exposes the original fields through `getParsedBody()`. Use `send()` for an existing PSR-7 server request, including uploaded files. The request passes through the same middleware and kernel as `get()` and `post()`.
+`withCookie()` returns a scoped clone and supplies PSR-7 cookie parameters. `postForm()` sends an `application/x-www-form-urlencoded` body and exposes the original fields through `getParsedBody()`. Use `send()` for an existing PSR-7 server request, including uploaded files. The request passes through the same middleware and kernel as `get()` and `post()`. Explicit headers, cookie parameters and attributes take precedence over the client's defaults.
+
+## Empty JSON objects
+
+`post()`, `put()` and `patch()` encode an empty input array as `{}`. Nested lists keep their JSON array shape. `delete()` keeps its existing positional headers and attributes and sends no body by default. Pass `json: []` to send an empty object.
+
+```php
+$app->delete('/contacts/7', json: []);
+$app->request('POST', '/batch', ['Content-Type' => 'application/json'], '[]');
+```
 
 ## Configure services before boot
 

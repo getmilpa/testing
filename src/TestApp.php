@@ -46,7 +46,7 @@ final class TestApp
     /** @var array<string, Operation> */
     private readonly array $operations;
 
-    /** @var array<string, string> */
+    /** @var array<string, array{string, string}> Original header spelling and value, keyed by lowercase name. */
     private array $defaultHeaders = [];
 
     /** @var array<string, string> */
@@ -136,7 +136,7 @@ final class TestApp
     public function withHeader(string $name, string $value): self
     {
         $clone = clone $this;
-        $clone->defaultHeaders[$name] = $value;
+        $clone->defaultHeaders[strtolower($name)] = [$name, $value];
 
         return $clone;
     }
@@ -281,7 +281,10 @@ final class TestApp
         array $attributes,
     ): ServerRequestInterface {
         $request = $this->psr17->createServerRequest(strtoupper($method), $uri);
-        $request = $request->withCookieParams($this->defaultCookies);
+        // A PSR-17 factory derives Host from absolute URIs. Allow a scoped override before per-call headers.
+        if (isset($this->defaultHeaders['host'])) {
+            $request = $request->withHeader(...$this->defaultHeaders['host']);
+        }
 
         $query = parse_url($uri, \PHP_URL_QUERY);
         if (\is_string($query) && $query !== '') {
@@ -290,7 +293,7 @@ final class TestApp
             $request = $request->withQueryParams($parsedQuery);
         }
 
-        foreach (array_merge($this->defaultHeaders, $headers) as $name => $value) {
+        foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);
         }
 
@@ -298,7 +301,7 @@ final class TestApp
             $request = $request->withBody($this->psr17->createStream($body));
         }
 
-        foreach (array_merge($this->defaultAttributes, $attributes) as $name => $value) {
+        foreach ($attributes as $name => $value) {
             $request = $request->withAttribute($name, $value);
         }
 
@@ -307,9 +310,22 @@ final class TestApp
 
     /**
      * Dispatches a PSR-7 server request through the same middleware and kernel as the HTTP helpers.
+     * Explicit headers, attributes (including null) and cookie parameters take priority over scoped defaults.
      */
     public function send(ServerRequestInterface $request): TestResponse
     {
+        foreach ($this->defaultHeaders as [$name, $value]) {
+            if (!$request->hasHeader($name)) {
+                $request = $request->withHeader($name, $value);
+            }
+        }
+        foreach (array_diff_key($this->defaultAttributes, $request->getAttributes()) as $name => $value) {
+            $request = $request->withAttribute($name, $value);
+        }
+        if ($this->defaultCookies !== []) {
+            $request = $request->withCookieParams(array_replace($this->defaultCookies, $request->getCookieParams()));
+        }
+
         $tip = new RequestHandler($this->kernel, $this->psr17);
         $handler = $this->middleware === []
             ? $tip
@@ -386,14 +402,17 @@ final class TestApp
     }
 
     /**
-     * Sends an HTTP DELETE request.
+     * Sends an HTTP DELETE request. Pass json: [] for an empty object or omit it to send no body.
      *
-     * @param array<string, string> $headers
-     * @param array<string, mixed>  $attributes
+     * @param array<string, string>     $headers
+     * @param array<string, mixed>      $attributes
+     * @param array<string, mixed>|null $json
      */
-    public function delete(string $uri, array $headers = [], array $attributes = []): TestResponse
+    public function delete(string $uri, array $headers = [], array $attributes = [], ?array $json = null): TestResponse
     {
-        return $this->request('DELETE', $uri, $headers, null, $attributes);
+        return $json === null
+            ? $this->request('DELETE', $uri, $headers, null, $attributes)
+            : $this->jsonRequest('DELETE', $uri, $json, $headers, $attributes);
     }
 
     /**

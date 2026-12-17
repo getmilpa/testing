@@ -44,6 +44,25 @@ final class HttpRequestsTest extends TestCase
         self::assertSame('[]', (string) $capture->request->getBody());
     }
 
+    public function testDeletePreservesPositionalHeadersAndAttributesAndAcceptsAnOptionalJsonObject(): void
+    {
+        $capture = new RequestCapture();
+        $app = TestApp::boot(middleware: [$capture]);
+        $app->delete('/input', ['X-Trace' => 'legacy'], ['actor' => 'caller'])->assertNoContent();
+        self::assertSame('DELETE', $capture->request->getMethod());
+        self::assertSame('legacy', $capture->request->getHeaderLine('X-Trace'));
+        self::assertSame('caller', $capture->request->getAttribute('actor'));
+        self::assertFalse($capture->request->hasHeader('Content-Type'));
+        self::assertSame('', (string) $capture->request->getBody());
+
+        $app->delete('/input', json: [])->assertNoContent();
+        self::assertSame('DELETE', $capture->request->getMethod());
+        self::assertSame('application/json', $capture->request->getHeaderLine('Content-Type'));
+        self::assertSame('{}', (string) $capture->request->getBody());
+        $app->delete('/input', json: ['reason' => 'expired']);
+        self::assertSame('{"reason":"expired"}', (string) $capture->request->getBody());
+    }
+
     public function testFormRequestsIncludeCookiesParsedFieldsAndTheEncodedBody(): void
     {
         $capture = new RequestCapture();
@@ -92,8 +111,60 @@ final class HttpRequestsTest extends TestCase
         $app = TestApp::boot(plugins: [SamplePlugin::class]);
         $private = new ServerRequest('GET', '/private');
         $app->send($private)->assertUnauthorized();
+        $app->withBearer('valid-token')->send($private)->assertOk();
         $app->send($private->withHeader('Authorization', 'Bearer valid-token'))->assertOk();
         $app->send($private)->assertUnauthorized();
+    }
+
+    public function testHeaderNamesAreCaseInsensitiveAndAnExplicitHostWins(): void
+    {
+        $capture = new RequestCapture();
+        $client = TestApp::boot(middleware: [$capture])
+            ->withHeader('Host', 'tenant.example')
+            ->withHeader('X-Trace', 'first')
+            ->withHeader('x-trace', 'second')
+            ->withHeader('X-Trace', 'last');
+
+        $client->get('https://origin.example/input');
+        self::assertSame('tenant.example', $capture->request->getHeaderLine('Host'));
+        self::assertSame(['last'], $capture->request->getHeader('x-trace'));
+        $client->get('https://origin.example/input', ['host' => 'explicit.example']);
+        self::assertSame('explicit.example', $capture->request->getHeaderLine('Host'));
+        $client->send(new ServerRequest('GET', 'https://request.example/input'));
+        self::assertSame('request.example', $capture->request->getHeaderLine('Host'));
+    }
+
+    public function testSendFillsMissingDefaultsWithoutOverwritingExplicitRequestValues(): void
+    {
+        $capture = new RequestCapture();
+        $base = TestApp::boot(middleware: [$capture]);
+        $client = $base->withCookie('session', 'default')->withCookie('theme', 'light')
+            ->withHeader('X-Trace', 'default')->withHeader('X-Source', 'client')
+            ->withAttribute('actor', 'default')->withAttribute('tenant', 'client');
+        $original = (new ServerRequest('POST', '/input?wire=1', ['x-trace' => ['one', 'two']], 'raw'))
+            ->withQueryParams(['parsed' => '2'])
+            ->withCookieParams(['session' => 'explicit'])
+            ->withParsedBody(['name' => 'Lee'])
+            ->withAttribute('actor', null);
+        $client->send($original)->assertNoContent();
+
+        $sent = $capture->request;
+        self::assertSame(['one', 'two'], $sent->getHeader('X-Trace'));
+        self::assertSame('client', $sent->getHeaderLine('X-Source'));
+        self::assertSame(['session' => 'explicit', 'theme' => 'light'], $sent->getCookieParams());
+        self::assertArrayHasKey('actor', $sent->getAttributes());
+        self::assertNull($sent->getAttribute('actor'));
+        self::assertSame('client', $sent->getAttribute('tenant'));
+        self::assertSame(['parsed' => '2'], $sent->getQueryParams());
+        self::assertSame(['name' => 'Lee'], $sent->getParsedBody());
+        self::assertSame($original->getBody(), $sent->getBody());
+        self::assertSame('raw', (string) $sent->getBody());
+        self::assertSame(['session' => 'explicit'], $original->getCookieParams());
+        self::assertFalse($original->hasHeader('X-Source'));
+        self::assertNull($original->getAttribute('tenant'));
+
+        $base->send($original);
+        self::assertSame($original, $capture->request);
     }
 
     public function testTheContainerCallbackSeesServicesAndRunsBeforePluginBoot(): void
