@@ -41,7 +41,12 @@ $app->assertHasOperation('<domain>:<verb>')
     ->assertOperationMutates('<domain>:<verb>')
     ->assertOperationRequiresScopes('<domain>:<verb>', ['<domain>:write']);
 
-$app->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
+$app->actingAsScopes('u1', ['<domain>:read'])
+    ->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
+    ->assertRefused('scope_denied');
+
+$app->actingAsScopes('u1', ['<domain>:write'])
+    ->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
     ->assertOk()
     ->assertResultPath('ok', true);
 

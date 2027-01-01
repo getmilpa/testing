@@ -42,7 +42,8 @@ final readonly class TestAuthContext
             return $this->actor->hasScope($scope);
         }
         $vars = get_object_vars($this->actor);
-        $scopes = \is_array($vars['scopes'] ?? null) ? $vars['scopes'] : [];
+        $rawScopes = $vars['scopes'] ?? null;
+        $scopes = \is_array($rawScopes) && array_is_list($rawScopes) ? $rawScopes : [];
 
         return \in_array('*', $scopes, true) || \in_array($scope, $scopes, true);
     }
