@@ -73,13 +73,20 @@ final class ScopedOperationsPlugin extends PluginBase implements PluginInterface
      */
     public function operations(): array
     {
+        $persistent = new EffectProfile(
+            mutation: Mutation::Persistent,
+            externality: Externality::None,
+            reversibility: Reversibility::Compensatable,
+            authority: Authority::WriteAsUser,
+            subject: Subject::Data,
+        );
+
         return [
             new Operation(
                 name: 'items:create',
                 description: 'Creates an item when items:write is held.',
                 handler: function (array $input, ?InvocationContext $context = null): array {
-                    $recorder = $this->recorder();
-                    $recorder->record('items:create', $input, $context);
+                    $this->recorder()->record('items:create', $input, $context);
                     /** @var MilpaEventDispatcherInterface $events */
                     $events = $this->container->get(MilpaEventDispatcherInterface::class);
                     $events->dispatch('items.created', ['name' => $input['name'] ?? null]);
@@ -92,35 +99,107 @@ final class ScopedOperationsPlugin extends PluginBase implements PluginInterface
                 },
                 mutating: true,
                 scopes: ['items:write'],
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::Compensatable,
-                    authority: Authority::WriteAsUser,
-                    subject: Subject::Data,
-                ),
+                effects: $persistent,
             ),
             new Operation(
-                name: 'items:transfer',
-                description: 'Transfers an item requiring both a:write and b:write.',
+                name: 'agent:inspect',
+                description: 'Inspects an agent when agent:read OR agent:answer is held.',
                 handler: function (array $input, ?InvocationContext $context = null): array {
-                    $this->recorder()->record('items:transfer', $input, $context);
+                    $this->recorder()->record('agent:inspect', $input, $context);
 
-                    return ['ok' => true, 'transferred' => true];
+                    return ['ok' => true, 'inspected' => true, 'actor' => $context?->actor];
+                },
+                mutating: false,
+                scopes: ['agent:read', 'agent:answer'],
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'crm:publish',
+                description: 'Publishes a record governed by a namespaced permission.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('crm:publish', $input, $context);
+
+                    return ['ok' => true, 'published' => true, 'actor' => $context?->actor];
                 },
                 mutating: true,
-                scopes: ['a:write', 'b:write'],
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::Compensatable,
-                    authority: Authority::WriteAsUser,
-                    subject: Subject::Data,
-                ),
+                permission: 'crm.items:publish',
+                effects: $persistent,
+            ),
+            new Operation(
+                name: 'items:archive',
+                description: 'Archives an item governed by an un-namespaced permission.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:archive', $input, $context);
+
+                    return ['ok' => true, 'archived' => true, 'actor' => $context?->actor];
+                },
+                mutating: true,
+                permission: 'items:archive',
+                effects: $persistent,
+            ),
+            new Operation(
+                name: 'items:bad_perm',
+                description: 'Operation carrying a malformed permission string.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:bad_perm', $input, $context);
+
+                    return ['ok' => true];
+                },
+                mutating: false,
+                permission: 'not-a-valid-permission',
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'items:bad_perm_colon',
+                description: 'Operation carrying a double-colon malformed permission string.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:bad_perm_colon', $input, $context);
+
+                    return ['ok' => true];
+                },
+                mutating: false,
+                permission: 'crm:items:publish',
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'items:bad_perm_dot',
+                description: 'Operation carrying a leading-dot malformed permission string.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:bad_perm_dot', $input, $context);
+
+                    return ['ok' => true];
+                },
+                mutating: false,
+                permission: '.items:publish',
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'items:bad_perm_empty_ns',
+                description: 'Operation carrying a double-dot malformed permission string.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:bad_perm_empty_ns', $input, $context);
+
+                    return ['ok' => true];
+                },
+                mutating: false,
+                permission: 'org..items:publish',
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'items:bad_perm_space',
+                description: 'Operation carrying whitespace in a malformed permission string.',
+                handler: function (array $input, ?InvocationContext $context = null): array {
+                    $this->recorder()->record('items:bad_perm_space', $input, $context);
+
+                    return ['ok' => true];
+                },
+                mutating: false,
+                permission: 'crm.items: publish',
+                effects: EffectProfile::readOnly(),
             ),
             new Operation(
                 name: 'items:public',
-                description: 'Unscoped operation with optional attribution.',
+                description: 'Unscoped and unpermissioned operation with optional attribution.',
                 handler: function (array $input, ?InvocationContext $context = null): array {
                     $this->recorder()->record('items:public', $input, $context);
 

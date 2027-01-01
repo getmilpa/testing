@@ -54,6 +54,7 @@ final class RunOperationAuthTest extends TestCase
             ->assertResultPath('errorCode', 'scope_denied')
             ->assertResultPath('code', 'scope_denied')
             ->assertResultPath('scope', 'items:write')
+            ->assertResultPath('scopes', ['items:write'])
             ->assertResultPath('error', "Scope 'items:write' is required for operation 'items:create'.");
 
         self::assertSame([], $recorder->calls, 'Refused operation handler must never execute.');
@@ -81,8 +82,8 @@ final class RunOperationAuthTest extends TestCase
         self::assertSame('cli', $context->channel);
         self::assertSame('items:create', $context->authorizationId);
 
-        // Non-default surface flows into channel, and already-prefixed actor ids are not double-prefixed.
-        $app->actingAsScopes('actor:u9', ['items:write'])
+        // Non-default surface flows into channel, and already-prefixed actor ids are normalized cleanly.
+        $app->actingAsScopes('  actor: u9  ', ['items:write'])
             ->runOperation('items:create', ['name' => 'Beta'], surface: 'mcp')
             ->assertOk()
             ->assertResultPath('actor', 'actor:u9');
@@ -95,40 +96,148 @@ final class RunOperationAuthTest extends TestCase
         self::assertSame('items:create', $second->authorizationId);
     }
 
-    public function testWildcardScopePassesMultiScopeOperation(): void
+    public function testMultiScopeOperationUsesDisjunctiveAnyOfSemanticsAndWildcard(): void
     {
         [$app, $recorder] = $this->bootApp();
+
+        // Any declared scope admits (parity with PolicyGate / RequireScopeMiddleware).
+        $app->actingAsScopes('u1', ['agent:read'])
+            ->runOperation('agent:inspect')
+            ->assertOk()
+            ->assertResultPath('actor', 'actor:u1');
+
+        $app->actingAsScopes('u2', ['agent:answer'])
+            ->runOperation('agent:inspect')
+            ->assertOk()
+            ->assertResultPath('actor', 'actor:u2');
 
         $app->actingAsScopes('admin', ['*'])
-            ->runOperation('items:transfer', ['id' => 7])
+            ->runOperation('agent:inspect')
             ->assertOk()
-            ->assertResultPath('transferred', true);
+            ->assertResultPath('actor', 'actor:admin');
 
-        self::assertCount(1, $recorder->calls);
-        $context = $recorder->calls[0]['context'];
-        self::assertInstanceOf(InvocationContext::class, $context);
-        self::assertSame('actor:admin', $context->actor);
-        self::assertTrue($context->verified);
-        self::assertSame('items:transfer', $context->authorizationId);
+        self::assertCount(3, $recorder->calls);
+
+        // Holding none of the declared scopes refuses with scope_denied + scopes list (no bogus single scope).
+        $refusal = $app->actingAsScopes('u3', ['other:read'])
+            ->runOperation('agent:inspect')
+            ->assertRefused('scope_denied')
+            ->assertResultPath('scopes', ['agent:read', 'agent:answer'])
+            ->assertResultPath('error', "One of scopes [agent:read, agent:answer] is required for operation 'agent:inspect'.");
+
+        self::assertArrayNotHasKey('scope', $refusal->asArray());
+        self::assertCount(3, $recorder->calls, 'Denied multi-scope call must never execute handler.');
     }
 
-    public function testMultiScopeOperationRefusesFirstMissingScopeInDeclarationOrder(): void
+    public function testPermissionTypedOperationsFailClosedAndSupportCanAndFlatScopeFallback(): void
     {
         [$app, $recorder] = $this->bootApp();
 
-        $app->actingAsScopes('u1', ['a:write'])
-            ->runOperation('items:transfer', ['id' => 1])
-            ->assertRefused('scope_denied')
-            ->assertResultPath('scope', 'b:write')
-            ->assertResultPath('error', "Scope 'b:write' is required for operation 'items:transfer'.");
+        // 1. Unauthenticated caller on a permission-typed operation is refused with unauthenticated.
+        $app->withAttribute('milpa.auth', null)
+            ->runOperation('crm:publish')
+            ->assertRefused('unauthenticated')
+            ->assertResultPath('error', "Authentication is required for operation 'crm:publish'.");
 
-        $app->actingAsScopes('u1', ['b:write'])
-            ->runOperation('items:transfer', ['id' => 2])
-            ->assertRefused('scope_denied')
-            ->assertResultPath('scope', 'a:write')
-            ->assertResultPath('error', "Scope 'a:write' is required for operation 'items:transfer'.");
+        // 2. TestAuthContext / TestActor (no can() method) falls back to flat scope + wildcard.
+        $app->actingAsScopes('u1', ['crm.items:read'])
+            ->runOperation('crm:publish')
+            ->assertRefused('permission_denied')
+            ->assertResultPath('errorCode', 'permission_denied')
+            ->assertResultPath('code', 'permission_denied')
+            ->assertResultPath('permission', 'crm.items:publish')
+            ->assertResultPath('error', "Permission 'crm.items:publish' is required for operation 'crm:publish'.");
 
-        self::assertSame([], $recorder->calls, 'Partially scoped calls must never invoke the handler.');
+        $app->actingAsScopes('u1', ['crm.items:publish'])
+            ->runOperation('crm:publish')
+            ->assertOk()
+            ->assertResultPath('published', true)
+            ->assertResultPath('actor', 'actor:u1');
+
+        $app->actingAsScopes('admin', ['*'])
+            ->runOperation('items:archive')
+            ->assertOk()
+            ->assertResultPath('archived', true);
+
+        // 3. Auth context exposing public non-static can($resource, $action, $namespace) is authoritative.
+        $canCalls = [];
+        $canAllowingAuth = new class ($canCalls) {
+            public object $actor;
+
+            /** @param list<array{string, string, ?string}> $calls */
+            public function __construct(
+                /** @var list<array{string, string, ?string}> */
+                private array &$calls,
+            ) {
+                $this->actor = (object) ['id' => 'perm-user'];
+            }
+
+            public function isAuthenticated(): bool
+            {
+                return true;
+            }
+
+            public function can(string $resource, string $action, ?string $namespace = null): bool
+            {
+                $this->calls[] = [$resource, $action, $namespace];
+
+                return ($namespace === 'crm' && $resource === 'items' && $action === 'publish')
+                    || ($namespace === null && $resource === 'items' && $action === 'archive');
+            }
+        };
+
+        $app->actingAs($canAllowingAuth)
+            ->runOperation('crm:publish')
+            ->assertOk()
+            ->assertResultPath('actor', 'actor:perm-user');
+
+        $app->actingAs($canAllowingAuth)
+            ->runOperation('items:archive')
+            ->assertOk();
+
+        self::assertSame([
+            ['items', 'publish', 'crm'],
+            ['items', 'archive', null],
+        ], $canCalls);
+
+        // When can() exists and denies, it must NOT fall back to hasScope() (fail closed!).
+        $canDenyingButWildcardScope = new class () {
+            public object $actor;
+
+            public function __construct()
+            {
+                $this->actor = (object) ['id' => 'u-denied'];
+            }
+
+            public function isAuthenticated(): bool
+            {
+                return true;
+            }
+
+            public function can(string $resource, string $action, ?string $namespace = null): bool
+            {
+                return false;
+            }
+
+            public function hasScope(string $scope): bool
+            {
+                return true;
+            }
+        };
+
+        $app->actingAs($canDenyingButWildcardScope)
+            ->runOperation('crm:publish')
+            ->assertRefused('permission_denied')
+            ->assertResultPath('permission', 'crm.items:publish');
+
+        // 4. Malformed declared permissions always fail closed with permission_denied even for wildcard actors.
+        foreach (['items:bad_perm', 'items:bad_perm_colon', 'items:bad_perm_dot', 'items:bad_perm_empty_ns', 'items:bad_perm_space'] as $opName) {
+            $app->actingAsScopes('admin', ['*'])
+                ->runOperation($opName)
+                ->assertRefused('permission_denied');
+        }
+
+        self::assertCount(4, $recorder->calls, 'Only the 4 authorized permission calls may run handlers.');
     }
 
     public function testUnauthenticatedContextRefusesScopedOperationWithoutRunningHandler(): void
@@ -168,24 +277,148 @@ final class RunOperationAuthTest extends TestCase
             ->runOperation('items:create', ['name' => 'TruthyAuth'])
             ->assertRefused('unauthenticated');
 
-        $privateIsAuth = new class () {
-            /** @phpstan-ignore method.unused */
-            private function isAuthenticated(): bool
+        $staticIsAuth = new class () {
+            public static function isAuthenticated(): bool
             {
                 return true;
             }
         };
-        $app->withAttribute('milpa.auth', $privateIsAuth)
-            ->runOperation('items:create', ['name' => 'PrivateIsAuth'])
+        $app->withAttribute('milpa.auth', $staticIsAuth)
+            ->runOperation('items:create', ['name' => 'StaticIsAuth'])
             ->assertRefused('unauthenticated');
 
         self::assertSame([], $recorder->calls, 'Unauthenticated calls must never execute scoped handlers.');
     }
 
-    public function testMalformedAuthObjectsFailClosedWithScopeDenied(): void
+    public function testPrivateMethodsPairedWithMagicCallAndThrowingCallbacksFailClosed(): void
     {
         [$app, $recorder] = $this->bootApp();
 
+        // Private isAuthenticated() + private hasScope() + public __call() returning true must fail closed!
+        $privateWithMagicAuth = new class () {
+            /** @phpstan-ignore method.unused */
+            private function isAuthenticated(): bool
+            {
+                return false;
+            }
+
+            /** @phpstan-ignore method.unused */
+            private function hasScope(string $scope): bool
+            {
+                return false;
+            }
+
+            /** @param list<mixed> $args */
+            public function __call(string $name, array $args): bool
+            {
+                return true;
+            }
+        };
+        $app->withAttribute('milpa.auth', $privateWithMagicAuth)
+            ->runOperation('items:create', ['name' => 'PrivateMagicIsAuth'])
+            ->assertRefused('unauthenticated');
+
+        // Public isAuthenticated(): true + private hasScope(): false + public __call(): true must fail closed!
+        $publicAuthPrivateScopeWithMagic = new class () {
+            public function isAuthenticated(): bool
+            {
+                return true;
+            }
+
+            /** @phpstan-ignore method.unused */
+            private function hasScope(string $scope): bool
+            {
+                return false;
+            }
+
+            /** @phpstan-ignore method.unused */
+            private function can(string $resource, string $action, ?string $namespace = null): bool
+            {
+                return false;
+            }
+
+            /** @param list<mixed> $args */
+            public function __call(string $name, array $args): bool
+            {
+                return true;
+            }
+        };
+        $app->withAttribute('milpa.auth', $publicAuthPrivateScopeWithMagic)
+            ->runOperation('items:create', ['name' => 'PrivateMagicHasScope'])
+            ->assertRefused('scope_denied');
+        $app->withAttribute('milpa.auth', $publicAuthPrivateScopeWithMagic)
+            ->runOperation('crm:publish')
+            ->assertRefused('permission_denied');
+
+        // Static hasScope() / static can() are rejected as non-instance methods.
+        $staticMethodsAuth = new class () {
+            public function isAuthenticated(): bool
+            {
+                return true;
+            }
+
+            public static function hasScope(string $scope): bool
+            {
+                return true;
+            }
+
+            public static function can(string $resource, string $action, ?string $namespace = null): bool
+            {
+                return true;
+            }
+        };
+        $app->withAttribute('milpa.auth', $staticMethodsAuth)
+            ->runOperation('items:create', ['name' => 'StaticScope'])
+            ->assertRefused('scope_denied');
+        $app->withAttribute('milpa.auth', $staticMethodsAuth)
+            ->runOperation('crm:publish')
+            ->assertRefused('permission_denied');
+
+        // Throwing isAuthenticated(), hasScope(), and can() (or wrong arity) fail closed without uncaught exceptions.
+        $throwingIsAuth = new class () {
+            public function isAuthenticated(): bool
+            {
+                throw new \RuntimeException('broken auth backend');
+            }
+        };
+        $app->withAttribute('milpa.auth', $throwingIsAuth)
+            ->runOperation('items:create', ['name' => 'ThrowIsAuth'])
+            ->assertRefused('unauthenticated');
+
+        $wrongArityIsAuth = new class () {
+            public function isAuthenticated(string $requiredArg): bool
+            {
+                return $requiredArg !== '';
+            }
+        };
+        $app->withAttribute('milpa.auth', $wrongArityIsAuth)
+            ->runOperation('items:create', ['name' => 'WrongArityIsAuth'])
+            ->assertRefused('unauthenticated');
+
+        $throwingScopeAndCan = new class () {
+            public function isAuthenticated(): bool
+            {
+                return true;
+            }
+
+            public function hasScope(string $scope): bool
+            {
+                throw new \RuntimeException('scope lookup failed');
+            }
+
+            public function can(string $resource, string $action, ?string $namespace = null): bool
+            {
+                throw new \RuntimeException('permission lookup failed');
+            }
+        };
+        $app->withAttribute('milpa.auth', $throwingScopeAndCan)
+            ->runOperation('items:create', ['name' => 'ThrowScope'])
+            ->assertRefused('scope_denied');
+        $app->withAttribute('milpa.auth', $throwingScopeAndCan)
+            ->runOperation('crm:publish')
+            ->assertRefused('permission_denied');
+
+        // Truthy non-bool hasScope() and missing hasScope() still fail closed.
         $missingHasScope = new class () {
             public function isAuthenticated(): bool
             {
@@ -213,44 +446,21 @@ final class RunOperationAuthTest extends TestCase
             ->assertRefused('scope_denied')
             ->assertResultPath('scope', 'items:write');
 
-        $privateHasScope = new class () {
-            public function isAuthenticated(): bool
-            {
-                return true;
-            }
+        // Duck-typed actor with non-list associative scopes array fails closed in TestAuthContext::hasScope().
+        $associativeScopesActor = new class () {
+            public string $id = 'assoc-1';
 
-            /** @phpstan-ignore method.unused */
-            private function hasScope(string $scope): bool
-            {
-                return true;
-            }
+            /** @var array<string, string> */
+            public array $scopes = ['key' => 'items:write'];
         };
-        $app->withAttribute('milpa.auth', $privateHasScope)
-            ->runOperation('items:create', ['name' => 'PrivateHasScope'])
-            ->assertRefused('scope_denied')
-            ->assertResultPath('scope', 'items:write');
+        $app->actingAs($associativeScopesActor)
+            ->runOperation('items:create', ['name' => 'AssocScopes'])
+            ->assertRefused('scope_denied');
 
-        $magicHasScope = new class () {
-            public function isAuthenticated(): bool
-            {
-                return true;
-            }
-
-            /** @param list<mixed> $args */
-            public function __call(string $name, array $args): bool
-            {
-                return true;
-            }
-        };
-        $app->withAttribute('milpa.auth', $magicHasScope)
-            ->runOperation('items:create', ['name' => 'MagicHasScope'])
-            ->assertRefused('scope_denied')
-            ->assertResultPath('scope', 'items:write');
-
-        self::assertSame([], $recorder->calls, 'Malformed auth objects must fail closed before handler execution.');
+        self::assertSame([], $recorder->calls, 'Malformed or throwing auth objects must never execute handlers.');
     }
 
-    public function testUnscopedOperationHonorsAttributionWithoutForgingActors(): void
+    public function testUnscopedOperationHonorsAttributionAndRejectsBlankOrBarePrefixIds(): void
     {
         [$app, $recorder] = $this->bootApp();
 
@@ -261,12 +471,14 @@ final class RunOperationAuthTest extends TestCase
             ->assertResultPath('actor', null);
         self::assertNull($recorder->calls[0]['context']);
 
-        // Authenticated actor with empty id never forges "actor:".
-        $app->actingAsScopes('', [])
-            ->runOperation('items:public')
-            ->assertOk()
-            ->assertResultPath('actor', null);
-        self::assertNull($recorder->calls[1]['context']);
+        // Empty, whitespace-only, bare 'actor:', and 'actor:   ' IDs must NEVER forge verified actors.
+        foreach (['', '   ', "\t\n", 'actor:', 'actor:   ', '  actor:  '] as $index => $bogusId) {
+            $app->actingAsScopes($bogusId, [])
+                ->runOperation('items:public')
+                ->assertOk()
+                ->assertResultPath('actor', null);
+            self::assertNull($recorder->calls[$index + 1]['context'], \sprintf('Actor id "%s" must stay null.', $bogusId));
+        }
 
         // Authenticated object with private actor property fails closed to null context without error.
         $privateActorAuth = new class () {
@@ -287,14 +499,14 @@ final class RunOperationAuthTest extends TestCase
             ->runOperation('items:public')
             ->assertOk()
             ->assertResultPath('actor', null);
-        self::assertNull($recorder->calls[2]['context']);
+        self::assertNull($recorder->calls[7]['context']);
 
-        // Authenticated actor with valid id supplies verified attribution.
-        $app->actingAsScopes('u2', [])
+        // Valid id (trimmed) supplies verified attribution.
+        $app->actingAsScopes(' u2 ', [])
             ->runOperation('items:public')
             ->assertOk()
             ->assertResultPath('actor', 'actor:u2');
-        $context = $recorder->calls[3]['context'];
+        $context = $recorder->calls[8]['context'];
         self::assertInstanceOf(InvocationContext::class, $context);
         self::assertSame('actor:u2', $context->actor);
         self::assertTrue($context->verified);
@@ -305,14 +517,19 @@ final class RunOperationAuthTest extends TestCase
     {
         [$app, $recorder] = $this->bootApp();
 
-        // Without actingAs() / actingAsScopes() / withAttribute('milpa.auth', ...), runOperation skips scope checks.
+        // Without actingAs() / actingAsScopes() / withAttribute('milpa.auth', ...), runOperation skips auth checks.
         $app->runOperation('items:create', ['name' => 'Legacy'])
             ->assertOk()
             ->assertResultPath('created', 'Legacy')
             ->assertResultPath('actor', null);
 
-        self::assertCount(1, $recorder->calls);
+        $app->runOperation('crm:publish')
+            ->assertOk()
+            ->assertResultPath('published', true);
+
+        self::assertCount(2, $recorder->calls);
         self::assertNull($recorder->calls[0]['context']);
+        self::assertNull($recorder->calls[1]['context']);
     }
 
     public function testExplicitContextIsPreservedWhenAuthorizedAndStillRefusedWhenDenied(): void
@@ -362,9 +579,9 @@ final class RunOperationAuthTest extends TestCase
             ->assertOk()
             ->assertResultPath('actor', 'actor:svc-9');
 
-        $scoped->runOperation('items:transfer', ['id' => 9])
+        $scoped->runOperation('agent:inspect')
             ->assertRefused('scope_denied')
-            ->assertResultPath('scope', 'a:write');
+            ->assertResultPath('scopes', ['agent:read', 'agent:answer']);
 
         // Base harness was not mutated by actingAs() or actingAsScopes().
         $restricted = $app->actingAsScopes('u1', ['items:read']);
@@ -379,7 +596,7 @@ final class RunOperationAuthTest extends TestCase
         self::assertNull($recorder->calls[1]['context']);
     }
 
-    public function testCapabilityBriefingDocumentsRunOperationScopeEnforcement(): void
+    public function testCapabilityBriefingDocumentsRunOperationScopeAndPermissionEnforcement(): void
     {
         $manifest = json_decode((string) file_get_contents(\dirname(__DIR__) . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
         self::assertIsArray($manifest);
@@ -387,6 +604,7 @@ final class RunOperationAuthTest extends TestCase
         self::assertIsString($briefing);
         self::assertStringContainsString('actingAsScopes()', $briefing);
         self::assertStringContainsString('scope_denied', $briefing);
+        self::assertStringContainsString('permission_denied', $briefing);
         self::assertStringContainsString('InvocationContext', $briefing);
     }
 }

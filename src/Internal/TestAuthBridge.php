@@ -18,10 +18,13 @@ use Milpa\Command\InvocationContext;
 use Milpa\Command\Operation;
 use Milpa\Testing\TestActor;
 use Milpa\Testing\TestAuthContext;
+use ReflectionMethod;
+use ReflectionObject;
+use Throwable;
 
 /**
- * Bridges duck-typed actors, optional `milpa/auth` classes, fail-closed operation scope checks,
- * and {@see InvocationContext} attribution for {@see \Milpa\Testing\TestApp}.
+ * Bridges duck-typed actors, optional `milpa/auth` classes, fail-closed operation authorization
+ * (scopes and permissions), and {@see InvocationContext} attribution for {@see \Milpa\Testing\TestApp}.
  *
  * @internal
  */
@@ -36,7 +39,7 @@ final class TestAuthBridge
      */
     public static function fromActorOrContext(object $actorOrContext): object
     {
-        if (property_exists($actorOrContext, 'actor') && method_exists($actorOrContext, 'isAuthenticated')) {
+        if (property_exists($actorOrContext, 'actor') && self::publicMethod($actorOrContext, 'isAuthenticated') !== null) {
             return $actorOrContext;
         }
 
@@ -57,14 +60,14 @@ final class TestAuthBridge
     }
 
     /**
-     * Enforces declared operation scopes fail-closed against `$auth`, returning a refusal payload
-     * when authentication or any required scope is missing, or `null` when permitted.
+     * Enforces declared operation scopes (ANY-of, matching runtime policy gates) or permission
+     * fail-closed against `$auth`, returning a refusal payload when denied or `null` when permitted.
      *
      * @return array<string, mixed>|null
      */
-    public static function checkOperationScopes(Operation $operation, mixed $auth): ?array
+    public static function checkOperationAuthorization(Operation $operation, mixed $auth): ?array
     {
-        if ($operation->scopes === []) {
+        if ($operation->scopes === [] && $operation->permission === null) {
             return null;
         }
 
@@ -77,24 +80,22 @@ final class TestAuthBridge
             ];
         }
 
+        if ($operation->permission !== null) {
+            return self::checkPermission($operation, $operation->permission, $auth);
+        }
+
         foreach ($operation->scopes as $scope) {
-            if (!self::hasScope($auth, $scope)) {
-                return [
-                    'ok' => false,
-                    'error' => \sprintf("Scope '%s' is required for operation '%s'.", $scope, $operation->name),
-                    'errorCode' => 'scope_denied',
-                    'code' => 'scope_denied',
-                    'scope' => $scope,
-                ];
+            if (self::invokeBool($auth, 'hasScope', [$scope])) {
+                return null;
             }
         }
 
-        return null;
+        return self::scopeDeniedRefusal($operation);
     }
 
     /**
      * Constructs a verified {@see InvocationContext} from an authenticated `$auth` context, or
-     * returns `null` when unauthenticated or lacking a non-empty string actor id.
+     * returns `null` when unauthenticated or lacking a non-empty normalized actor id.
      */
     public static function invocationContext(mixed $auth, string $operationName, string $surface): ?InvocationContext
     {
@@ -103,13 +104,14 @@ final class TestAuthBridge
         }
 
         $actor = get_object_vars($auth)['actor'] ?? null;
-        $actorId = \is_object($actor) ? (get_object_vars($actor)['id'] ?? null) : null;
-        if (!\is_string($actorId) || $actorId === '') {
+        $rawId = \is_object($actor) ? (get_object_vars($actor)['id'] ?? null) : null;
+        $actorId = \is_string($rawId) ? self::normalizeActorId($rawId) : null;
+        if ($actorId === null) {
             return null;
         }
 
         return new InvocationContext(
-            actor: str_starts_with($actorId, 'actor:') ? $actorId : 'actor:' . $actorId,
+            actor: $actorId,
             verified: true,
             channel: $surface,
             authorizationId: $operationName,
@@ -117,23 +119,132 @@ final class TestAuthBridge
     }
 
     /**
+     * @return array<string, mixed>|null
+     */
+    private static function checkPermission(Operation $operation, string $permission, object $auth): ?array
+    {
+        $parsed = self::parsePermission($permission);
+        if ($parsed !== null) {
+            [$resource, $action, $namespace] = $parsed;
+            $allowed = self::publicMethod($auth, 'can') !== null
+                ? self::invokeBool($auth, 'can', [$resource, $action, $namespace])
+                : self::invokeBool($auth, 'hasScope', [$permission]);
+            if ($allowed) {
+                return null;
+            }
+        }
+
+        return [
+            'ok' => false,
+            'error' => \sprintf("Permission '%s' is required for operation '%s'.", $permission, $operation->name),
+            'errorCode' => 'permission_denied',
+            'code' => 'permission_denied',
+            'permission' => $permission,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function scopeDeniedRefusal(Operation $operation): array
+    {
+        if (\count($operation->scopes) === 1) {
+            $scope = $operation->scopes[0];
+
+            return [
+                'ok' => false,
+                'error' => \sprintf("Scope '%s' is required for operation '%s'.", $scope, $operation->name),
+                'errorCode' => 'scope_denied',
+                'code' => 'scope_denied',
+                'scope' => $scope,
+                'scopes' => $operation->scopes,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'error' => \sprintf(
+                "One of scopes [%s] is required for operation '%s'.",
+                implode(', ', $operation->scopes),
+                $operation->name,
+            ),
+            'errorCode' => 'scope_denied',
+            'code' => 'scope_denied',
+            'scopes' => $operation->scopes,
+        ];
+    }
+
+    /**
+     * Parses `{namespace}.{resource}:{action}` or `{resource}:{action}` strictly, returning `null`
+     * on any malformed or empty segment (matching `Milpa\Auth\Permission::parse()`).
+     *
+     * @return array{0: string, 1: string, 2: ?string}|null
+     */
+    private static function parsePermission(string $permission): ?array
+    {
+        if (preg_match('/\A([^\s.:]+(?:\.[^\s.:]+)*):([^\s:]+)\z/', $permission, $matches) !== 1) {
+            return null;
+        }
+
+        $left = $matches[1];
+        $action = $matches[2];
+        $dot = strrpos($left, '.');
+
+        return $dot === false
+            ? [$left, $action, null]
+            : [substr($left, $dot + 1), $action, substr($left, 0, $dot)];
+    }
+
+    private static function normalizeActorId(string $rawId): ?string
+    {
+        $trimmed = trim($rawId);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, 'actor:')) {
+            $suffix = trim(substr($trimmed, 6));
+
+            return $suffix === '' ? null : 'actor:' . $suffix;
+        }
+
+        return 'actor:' . $trimmed;
+    }
+
+    /**
      * @phpstan-assert-if-true object $auth
      */
     private static function isAuthenticated(mixed $auth): bool
     {
-        if (!\is_object($auth)) {
-            return false;
-        }
-        $check = [$auth, 'isAuthenticated'];
-
-        return \is_callable($check) && method_exists($auth, 'isAuthenticated') && $check() === true;
+        return \is_object($auth) && self::invokeBool($auth, 'isAuthenticated');
     }
 
-    private static function hasScope(object $auth, string $scope): bool
+    private static function publicMethod(object $target, string $name): ?ReflectionMethod
     {
-        $check = [$auth, 'hasScope'];
+        $ref = new ReflectionObject($target);
+        if (!$ref->hasMethod($name)) {
+            return null;
+        }
+        $method = $ref->getMethod($name);
 
-        return \is_callable($check) && method_exists($auth, 'hasScope') && $check($scope) === true;
+        return $method->isPublic() && !$method->isStatic() ? $method : null;
+    }
+
+    /**
+     * @param list<mixed> $args
+     */
+    private static function invokeBool(object $target, string $methodName, array $args = []): bool
+    {
+        $method = self::publicMethod($target, $methodName);
+        if ($method === null) {
+            return false;
+        }
+
+        try {
+            return $method->invokeArgs($target, $args) === true;
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**
