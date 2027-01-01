@@ -25,6 +25,7 @@ use Milpa\Runtime\Http\MiddlewarePipeline;
 use Milpa\Runtime\Http\RequestHandler;
 use Milpa\Runtime\Kernel;
 use Milpa\Support\FixedClock;
+use Milpa\Testing\Internal\TestAuthBridge;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ServerRequestFactoryInterface;
@@ -197,13 +198,7 @@ final class TestApp
      */
     public function actingAs(object $actorOrContext): self
     {
-        if (property_exists($actorOrContext, 'actor') && method_exists($actorOrContext, 'isAuthenticated')) {
-            return $this->withAttribute('milpa.auth', $actorOrContext);
-        }
-
-        $wrapped = self::tryMilpaAuthContext($actorOrContext);
-
-        return $this->withAttribute('milpa.auth', $wrapped ?? new TestAuthContext($actorOrContext));
+        return $this->withAttribute('milpa.auth', TestAuthBridge::fromActorOrContext($actorOrContext));
     }
 
     /**
@@ -222,53 +217,7 @@ final class TestApp
         array $roles = [],
         array $claims = [],
     ): self {
-        $context = self::tryMilpaAuthScopes($id, $scopes, $roles, $claims)
-            ?? new TestAuthContext(new TestActor($id, $scopes, $roles, $claims));
-
-        return $this->withAttribute('milpa.auth', $context);
-    }
-
-    /**
-     * Bridges an installed `Milpa\Auth\Actor` to `Milpa\Auth\AuthContext` without requiring `milpa/auth`.
-     *
-     * @codeCoverageIgnore
-     */
-    private static function tryMilpaAuthContext(object $actor): ?object
-    {
-        $authContextClass = 'Milpa\\Auth\\AuthContext';
-        $actorClass = 'Milpa\\Auth\\Actor';
-        if (!class_exists($authContextClass) || !class_exists($actorClass) || !$actor instanceof $actorClass) {
-            return null;
-        }
-        /** @var callable(object): object $factory */
-        $factory = [$authContextClass, 'authenticated'];
-
-        return $factory($actor);
-    }
-
-    /**
-     * Bridges scope-based testing to real `Milpa\Auth\AuthContext` + `Actor` when `milpa/auth` is installed.
-     *
-     * @param list<string>         $scopes
-     * @param list<string>         $roles
-     * @param array<string, mixed> $claims
-     *
-     * @codeCoverageIgnore
-     */
-    private static function tryMilpaAuthScopes(string $id, array $scopes, array $roles, array $claims): ?object
-    {
-        $authContextClass = 'Milpa\\Auth\\AuthContext';
-        $actorClass = 'Milpa\\Auth\\Actor';
-        $actorTypeClass = 'Milpa\\Auth\\ActorType';
-        if (!class_exists($authContextClass) || !class_exists($actorClass) || !enum_exists($actorTypeClass)) {
-            return null;
-        }
-        $userCase = \constant($actorTypeClass . '::User');
-        $actor = new $actorClass($id, $userCase, $scopes, $claims, $roles);
-        /** @var callable(object): object $factory */
-        $factory = [$authContextClass, 'authenticated'];
-
-        return $factory($actor);
+        return $this->withAttribute('milpa.auth', TestAuthBridge::fromScopes($id, $scopes, $roles, $claims));
     }
 
     /**
