@@ -41,8 +41,9 @@ use Throwable;
  * PSR-15 {@see RequestHandler}, and {@see TestEventRecorder}.
  *
  * Every {@see self::boot()} constructs a fresh {@see DIContainer} and dispatcher so no state leaks
- * between tests. Request scoping helpers (`withBearer()`, `withHeader()`, `withCookie()`, `withAttribute()`) return
- * a cloned instance without mutating the base harness.
+ * between tests. Request and auth scoping helpers (`withBearer()`, `withHeader()`, `withCookie()`,
+ * `withAttribute()`, `actingAs()`, `actingAsScopes()`) return a cloned instance without mutating
+ * the base harness.
  */
 final class TestApp
 {
@@ -191,10 +192,12 @@ final class TestApp
     }
 
     /**
-     * Returns a scoped clone authenticated as `$actorOrContext` via the `milpa.auth` request attribute.
+     * Returns a scoped clone authenticated as `$actorOrContext` via the `milpa.auth` attribute.
      *
-     * Accepts a `Milpa\Auth\AuthContext`, a `Milpa\Auth\Actor`, or any duck-typed actor object
-     * carrying an `id` property so apps can test authenticated routes with or without `milpa/auth`.
+     * Applies to both HTTP requests and {@see self::runOperation()} (which enforces declared
+     * operation scopes fail-closed and supplies an attributed {@see InvocationContext}). Accepts a
+     * `Milpa\Auth\AuthContext`, a `Milpa\Auth\Actor`, or any duck-typed actor object carrying an
+     * `id` property so apps can test authenticated routes and operations with or without `milpa/auth`.
      */
     public function actingAs(object $actorOrContext): self
     {
@@ -204,8 +207,10 @@ final class TestApp
     /**
      * Returns a scoped clone authenticated as user `$id` holding `$scopes`, `$roles`, and `$claims`.
      *
-     * Uses real `Milpa\Auth\AuthContext` + `Milpa\Auth\Actor` when `milpa/auth` is installed, and
-     * falls back to {@see TestAuthContext} + {@see TestActor} otherwise.
+     * Applies to both HTTP requests and {@see self::runOperation()} (which enforces declared
+     * operation scopes fail-closed and supplies an attributed {@see InvocationContext}). Uses real
+     * `Milpa\Auth\AuthContext` + `Milpa\Auth\Actor` when `milpa/auth` is installed, and falls back
+     * to {@see TestAuthContext} + {@see TestActor} otherwise.
      *
      * @param list<string>         $scopes
      * @param list<string>         $roles
@@ -385,6 +390,12 @@ final class TestApp
     /**
      * Executes a declared {@see Operation} by name through the real {@see OperationRunner}.
      *
+     * When the harness carries `milpa.auth` (via {@see self::actingAs()}, {@see self::actingAsScopes()},
+     * or `withAttribute('milpa.auth', ...)`), declared operation scopes are enforced fail-closed before
+     * invoking the handler (returning an `unauthenticated` or `scope_denied` refusal) and an attributed
+     * {@see InvocationContext} is constructed whenever `$context` is omitted. Without `milpa.auth`, the
+     * operation executes directly without scope checks.
+     *
      * @param array<string, mixed> $input
      */
     public function runOperation(
@@ -395,6 +406,15 @@ final class TestApp
     ): OperationOutcome {
         $operation = $this->operation($name);
         $started = hrtime(true);
+
+        if (\array_key_exists('milpa.auth', $this->defaultAttributes)) {
+            $auth = $this->defaultAttributes['milpa.auth'];
+            $refusal = TestAuthBridge::checkOperationScopes($operation, $auth);
+            if ($refusal !== null) {
+                return new OperationOutcome($operation, $refusal, null, (hrtime(true) - $started) / 1_000_000.0);
+            }
+            $context ??= TestAuthBridge::invocationContext($auth, $operation->name, $surface);
+        }
 
         try {
             $result = $this->runner->run($operation, $input, $surface, $context);

@@ -14,11 +14,14 @@ declare(strict_types=1);
 
 namespace Milpa\Testing\Internal;
 
+use Milpa\Command\InvocationContext;
+use Milpa\Command\Operation;
 use Milpa\Testing\TestActor;
 use Milpa\Testing\TestAuthContext;
 
 /**
- * Bridges duck-typed actors and optional `milpa/auth` classes for {@see \Milpa\Testing\TestApp}.
+ * Bridges duck-typed actors, optional `milpa/auth` classes, fail-closed operation scope checks,
+ * and {@see InvocationContext} attribution for {@see \Milpa\Testing\TestApp}.
  *
  * @internal
  */
@@ -51,6 +54,86 @@ final class TestAuthBridge
     {
         return self::tryMilpaAuthScopes($id, $scopes, $roles, $claims)
             ?? new TestAuthContext(new TestActor($id, $scopes, $roles, $claims));
+    }
+
+    /**
+     * Enforces declared operation scopes fail-closed against `$auth`, returning a refusal payload
+     * when authentication or any required scope is missing, or `null` when permitted.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function checkOperationScopes(Operation $operation, mixed $auth): ?array
+    {
+        if ($operation->scopes === []) {
+            return null;
+        }
+
+        if (!self::isAuthenticated($auth)) {
+            return [
+                'ok' => false,
+                'error' => \sprintf("Authentication is required for operation '%s'.", $operation->name),
+                'errorCode' => 'unauthenticated',
+                'code' => 'unauthenticated',
+            ];
+        }
+
+        foreach ($operation->scopes as $scope) {
+            if (!self::hasScope($auth, $scope)) {
+                return [
+                    'ok' => false,
+                    'error' => \sprintf("Scope '%s' is required for operation '%s'.", $scope, $operation->name),
+                    'errorCode' => 'scope_denied',
+                    'code' => 'scope_denied',
+                    'scope' => $scope,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Constructs a verified {@see InvocationContext} from an authenticated `$auth` context, or
+     * returns `null` when unauthenticated or lacking a non-empty string actor id.
+     */
+    public static function invocationContext(mixed $auth, string $operationName, string $surface): ?InvocationContext
+    {
+        if (!self::isAuthenticated($auth)) {
+            return null;
+        }
+
+        $actor = get_object_vars($auth)['actor'] ?? null;
+        $actorId = \is_object($actor) ? (get_object_vars($actor)['id'] ?? null) : null;
+        if (!\is_string($actorId) || $actorId === '') {
+            return null;
+        }
+
+        return new InvocationContext(
+            actor: str_starts_with($actorId, 'actor:') ? $actorId : 'actor:' . $actorId,
+            verified: true,
+            channel: $surface,
+            authorizationId: $operationName,
+        );
+    }
+
+    /**
+     * @phpstan-assert-if-true object $auth
+     */
+    private static function isAuthenticated(mixed $auth): bool
+    {
+        if (!\is_object($auth)) {
+            return false;
+        }
+        $check = [$auth, 'isAuthenticated'];
+
+        return \is_callable($check) && method_exists($auth, 'isAuthenticated') && $check() === true;
+    }
+
+    private static function hasScope(object $auth, string $scope): bool
+    {
+        $check = [$auth, 'hasScope'];
+
+        return \is_callable($check) && method_exists($auth, 'hasScope') && $check($scope) === true;
     }
 
     /**

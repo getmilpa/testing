@@ -46,8 +46,13 @@ $app->assertHasOperation('<domain>:<verb>')
     ->assertOperationMutates('<domain>:<verb>')
     ->assertOperationRequiresScopes('<domain>:<verb>', ['<domain>:write']);
 
-// 2. Run operations through the real OperationRunner:
-$app->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
+// 2. Run operations through the real OperationRunner (and verify declared scopes with actingAsScopes):
+$app->actingAsScopes('u1', ['<domain>:read'])
+    ->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
+    ->assertRefused('scope_denied');
+
+$app->actingAsScopes('u1', ['<domain>:write'])
+    ->runOperation('<domain>:<verb>', ['name' => 'Alpha'])
     ->assertOk()
     ->assertResultPath('ok', true);
 
@@ -119,7 +124,7 @@ For protected operations, wire your app's credential verifier or authentication 
 
 | Type | Owns |
 |---|---|
-| `TestApp` | Isolated `Kernel::boot()` harness with pre-boot configuration (`services:`, `configureContainer:`), post-boot override (`withService()`), global PSR-15 `middleware:`, immutable request scoping (`withBearer()`, `withHeader()`, `withAttribute()`, `withCookie()`), HTTP helpers (`get`, `post`, `postForm`, `put`, `patch`, `delete`, `request`, `send`), `runOperation()`, and operation-contract assertions (`assertHasOperation`, `assertOperationReads`, `assertOperationMutates`, `assertOperationRequiresScopes`). |
+| `TestApp` | Isolated `Kernel::boot()` harness with pre-boot configuration (`services:`, `configureContainer:`), post-boot override (`withService()`), global PSR-15 `middleware:`, immutable request and auth scoping (`withBearer()`, `withHeader()`, `withAttribute()`, `withCookie()`, `actingAs()`, `actingAsScopes()`), HTTP helpers (`get`, `post`, `postForm`, `put`, `patch`, `delete`, `request`, `send`), `runOperation()` (enforcing declared scopes fail-closed and supplying attributed `InvocationContext` when `milpa.auth` is set), and operation-contract assertions (`assertHasOperation`, `assertOperationReads`, `assertOperationMutates`, `assertOperationRequiresScopes`). |
 | `TestResponse` | Immutable wrapper over PSR-7 `ResponseInterface` with `status()`, `body()`, `json()`, `header()`, and fluent assertions (`assertStatus`, `assertOk`, `assertCreated`, `assertNoContent`, `assertBadRequest`, `assertUnauthorized`, `assertForbidden`, `assertNotFound`, `assertMethodNotAllowed`, `assertHeader`, `assertHeaderMissing`, `assertNoCookies`, `assertJson`, `assertJsonPath`, `assertBodyContains`). |
 | `OperationOutcome` | Typed outcome of `OperationRunner::run()` (`operation`, `result`, `exception`, `durationMs`) with `assertSucceeded`, `assertOk`, `assertRefused`, `assertThrown`, and `assertResultPath`. |
 | `TestEventRecorder` | Decorating `MilpaEventDispatcherInterface` (preserving `DeclaredEvents` and `InterceptionSlot` semantics) with `all()`, `forEvent()`, `count()`, `reset()`, `assertDispatched()`, and `assertNotDispatched()`. |
