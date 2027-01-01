@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/getmilpa/testing/compare/v0.2.2...v0.2.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **testing:** provide PSR-17 defaults before plugin boot ([#20](https://github.com/getmilpa/testing/issues/20)) ([e0d23f6](https://github.com/getmilpa/testing/commit/e0d23f66cdca46f3f37b87a2f0b89d519148dea3))
+
 ## [0.2.2](https://github.com/getmilpa/testing/compare/v0.2.1...v0.2.2) (2026-12-19)
 
 ### Bug Fixes
