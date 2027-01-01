@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/getmilpa/testing/compare/v0.2.3...v0.2.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **testing:** honor actingAs, actingAsScopes, and permissions in TestApp::runOperation ([#22](https://github.com/getmilpa/testing/issues/22)) ([fe47b6c](https://github.com/getmilpa/testing/commit/fe47b6c21400a7a783ada3878443319e4922997c))
+
 ## [0.2.3](https://github.com/getmilpa/testing/compare/v0.2.2...v0.2.3) (2027-01-01)
 
 
