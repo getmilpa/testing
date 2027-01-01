@@ -16,13 +16,17 @@ namespace Milpa\Testing\Tests\Fixtures;
 
 use Milpa\Interfaces\Clock;
 use Nyholm\Psr7\Response;
+use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 
 final readonly class SampleController
 {
     public function __construct(
         private Clock $clock,
+        private ResponseFactoryInterface $responses,
+        private StreamFactoryInterface $streams,
     ) {
     }
 
@@ -49,20 +53,16 @@ final readonly class SampleController
         $raw = (string) $request->getBody();
         $payload = $raw !== '' ? json_decode($raw, true, 512, \JSON_THROW_ON_ERROR) : [];
 
-        return new Response(
-            201,
-            ['Content-Type' => 'application/json'],
-            json_encode([
-                'ok' => true,
-                'method' => $request->getMethod(),
-                'payload' => $payload,
-                'nested' => [
-                    'items' => [
-                        ['label' => 'first'],
-                    ],
-                ],
-            ], \JSON_THROW_ON_ERROR),
-        );
+        $json = json_encode([
+            'ok' => true,
+            'method' => $request->getMethod(),
+            'payload' => $payload,
+            'nested' => ['items' => [['label' => 'first']]],
+        ], \JSON_THROW_ON_ERROR);
+
+        return $this->responses->createResponse(201)
+            ->withHeader('Content-Type', 'application/json')
+            ->withBody($this->streams->createStream($json));
     }
 
     public function remove(ServerRequestInterface $request): ResponseInterface

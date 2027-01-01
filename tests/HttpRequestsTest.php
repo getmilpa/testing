@@ -22,11 +22,62 @@ use Milpa\Testing\TestApp;
 use Milpa\Testing\Tests\Fixtures\BearerGuardMiddleware;
 use Milpa\Testing\Tests\Fixtures\RequestCapture;
 use Milpa\Testing\Tests\Fixtures\SamplePlugin;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ServerRequestFactoryInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\UploadedFileFactoryInterface;
+use Psr\Http\Message\UriFactoryInterface;
 
 final class HttpRequestsTest extends TestCase
 {
+    public function testOneFactoryPerAppIsAvailableAtPluginBootAndInTheController(): void
+    {
+        $container = TestApp::boot()->container();
+        $factory = $container->get(ResponseFactoryInterface::class);
+        self::assertInstanceOf(Psr17Factory::class, $factory);
+        self::assertSame($factory, $container->get(StreamFactoryInterface::class));
+        self::assertSame($factory, $container->get(ServerRequestFactoryInterface::class));
+        self::assertSame($factory, $container->get(UriFactoryInterface::class));
+        self::assertSame($factory, $container->get(UploadedFileFactoryInterface::class));
+
+        $app = TestApp::boot(plugins: [SamplePlugin::class]);
+        self::assertNotSame($factory, $app->container()->get(ResponseFactoryInterface::class));
+        $app->post('/echo', ['name' => 'sample'])
+            ->assertCreated()
+            ->assertJsonPath('payload.name', 'sample');
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testCallerResponseFactoryTakesPrecedenceOverTheDefault(bool $viaServices): void
+    {
+        $custom = $this->createStub(ResponseFactoryInterface::class);
+        $custom->method('createResponse')->willReturn(new Response(201, ['X-Factory' => 'caller']));
+        $app = TestApp::boot(
+            plugins: [SamplePlugin::class],
+            services: $viaServices ? [ResponseFactoryInterface::class => $custom] : [],
+            configureContainer: static function (DIContainer $container) use ($viaServices, $custom): void {
+                if (!$viaServices) {
+                    $container->registerService(ResponseFactoryInterface::class, $custom);
+                }
+            },
+        );
+
+        $container = $app->container();
+        self::assertSame($custom, $container->get(ResponseFactoryInterface::class));
+        $factory = $container->get(StreamFactoryInterface::class);
+        self::assertInstanceOf(Psr17Factory::class, $factory);
+        self::assertSame($factory, $container->get(ServerRequestFactoryInterface::class));
+        self::assertSame($factory, $container->get(UriFactoryInterface::class));
+        self::assertSame($factory, $container->get(UploadedFileFactoryInterface::class));
+        $app->post('/echo')->assertHeader('X-Factory', 'caller')->assertJsonPath('method', 'POST');
+    }
+
     public function testEmptyJsonPayloadsUseAnObjectAndKeepNestedArrays(): void
     {
         $capture = new RequestCapture();

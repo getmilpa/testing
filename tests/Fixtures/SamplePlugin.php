@@ -33,6 +33,8 @@ use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Plugin\PluginBase;
 use Milpa\Runtime\Config;
 use Milpa\Runtime\Http\RouteProviderInterface;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -52,7 +54,11 @@ final class SamplePlugin extends PluginBase implements PluginInterface, RoutePro
     {
         /** @var Clock $clock */
         $clock = $this->container->get(Clock::class);
-        $this->registerService(SampleController::class, new SampleController($clock));
+        /** @var ResponseFactoryInterface $responses */
+        $responses = $this->container->get(ResponseFactoryInterface::class);
+        /** @var StreamFactoryInterface $streams */
+        $streams = $this->container->get(StreamFactoryInterface::class);
+        $this->registerService(SampleController::class, new SampleController($clock, $responses, $streams));
 
         if (!$this->container->has(BearerGuardMiddleware::class)) {
             $this->registerService(BearerGuardMiddleware::class, new BearerGuardMiddleware());

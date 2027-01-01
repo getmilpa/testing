@@ -26,7 +26,12 @@ use Milpa\Runtime\Http\RequestHandler;
 use Milpa\Runtime\Kernel;
 use Milpa\Support\FixedClock;
 use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\UploadedFileFactoryInterface;
+use Psr\Http\Message\UriFactoryInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Throwable;
 
@@ -40,7 +45,6 @@ use Throwable;
  */
 final class TestApp
 {
-    private readonly Psr17Factory $psr17;
     private readonly OperationRunner $runner;
 
     /** @var array<string, Operation> */
@@ -64,8 +68,8 @@ final class TestApp
         private readonly TestEventRecorder $events,
         private readonly Clock $clock,
         private readonly array $middleware,
+        private readonly Psr17Factory $psr17,
     ) {
-        $this->psr17 = new Psr17Factory();
         $this->runner = new OperationRunner($kernel->container(), $events);
 
         $byName = [];
@@ -78,6 +82,7 @@ final class TestApp
     /**
      * Boots a fresh, isolated Milpa {@see Kernel} wired with `$plugins`, `$config`, pre-registered
      * `$services`, optional global PSR-15 `$middleware`, and a deterministic {@see Clock}.
+     * Before plugin boot, fill missing PSR-17 bindings for responses, streams, server requests, URIs and uploaded files.
      *
      * @param list<class-string>                 $plugins            plugin classes to boot in dependency order
      * @param array<string, mixed>               $config             app config bag exposed via `Milpa\Runtime\Config`
@@ -108,6 +113,19 @@ final class TestApp
             $configureContainer($container);
         }
 
+        $psr17 = new Psr17Factory();
+        foreach ([
+            ResponseFactoryInterface::class,
+            StreamFactoryInterface::class,
+            ServerRequestFactoryInterface::class,
+            UriFactoryInterface::class,
+            UploadedFileFactoryInterface::class,
+        ] as $interface) {
+            if (!$container->has($interface)) {
+                $container->registerService($interface, $psr17);
+            }
+        }
+
         $recorder = new TestEventRecorder();
         $kernel = Kernel::boot([
             'root' => $root ?? sys_get_temp_dir(),
@@ -117,7 +135,7 @@ final class TestApp
             'dispatcher' => $recorder,
         ]);
 
-        return new self($kernel, $container, $recorder, $effectiveClock, $middleware);
+        return new self($kernel, $container, $recorder, $effectiveClock, $middleware, $psr17);
     }
 
     /**
